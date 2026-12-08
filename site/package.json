@@ -10,7 +10,7 @@
     "typecheck": "next typegen && tsc --noEmit"
   },
   "dependencies": {
-    "next": "16.4.6",
+    "next": "16.5.0",
     "openseadragon": "^6.1.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
@@ -21,7 +21,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^10",
-    "eslint-config-next": "16.4.6",
+    "eslint-config-next": "16.5.0",
     "typescript": "^6"
   },
   "engines": {
