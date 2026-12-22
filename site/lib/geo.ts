@@ -1,8 +1,12 @@
 export type Frame = { lon0: number; lat0: number; mx: number; my: number };
 
 export type MapLayer = {
+  v?: string;
   dzi: string;
   places: string;
+  placesShards?: string;
+  manifest?: string;
+  tileSize?: number;
   width: number;
   height: number;
   px: number;
@@ -13,7 +17,7 @@ export type MapLayer = {
   start?: { lon: number; lat: number };
 };
 
-export type World = { frame: Frame; maps: Record<string, MapLayer> };
+export type World = { v?: string; frame: Frame; maps: Record<string, MapLayer> };
 
 const C = Math.SQRT1_2;
 

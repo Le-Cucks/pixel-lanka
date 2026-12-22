@@ -4,11 +4,12 @@ site/public/tiles/landmarks.json   [{id, name, si, ta, blurb, aliases, lon, lat,
 site/public/tiles/landmarks/<id>.webp
 """
 
+import hashlib
 import json
 import math
 
 from fetch_overture import AREAS
-from tiles import MAPS, OUT, Source, W, init_worker, make_iso, render_region
+from tiles import MAPS, OUT, Source, W, encode_tile_webp, init_worker, make_iso, map_bbox, render_region
 
 # (id, name, Sinhala, Tamil, approx lon, approx lat, name pattern to snap to, aliases, blurb)
 LANDMARKS = [
@@ -53,7 +54,7 @@ LANDMARKS = [
 ]
 
 SNAP_RADIUS = 2500  # metres
-THUMB = (300, 190)
+THUMB = (600, 380)  # @2x retina thumbnails for 300x190 UI cards
 THUMB_Z = {"lotus-tower": 262}  # frame tall landmarks on their top instead of their base
 
 
@@ -72,13 +73,31 @@ def snap(src, iso, lon, lat, pattern):
 
 
 def detail_map(lon, lat):
-    """Most detailed map whose area covers the point."""
-    inside = [n for n, c in MAPS.items() if AREAS[c["area"]][0] <= lon <= AREAS[c["area"]][2]
-              and AREAS[c["area"]][1] <= lat <= AREAS[c["area"]][3]]
+    """Most detailed map whose bbox covers the point."""
+    inside = [n for n, c in MAPS.items() if map_bbox(c)[0] <= lon <= map_bbox(c)[2]
+              and map_bbox(c)[1] <= lat <= map_bbox(c)[3]]
     return max(inside, key=lambda n: MAPS[n]["px"])
 
 
-def thumbnail(lon, lat, path, z=0.0):
+def thumbnail(lon, lat, path, z=0.0, lid=None):
+    from ai_assets import ASSETS_DIR
+    # Prefer the high-res AI landmark plate when available so landmark cards stay razor-sharp.
+    if lid:
+        ai_lm = ASSETS_DIR / "landmarks" / f"{lid}.webp"
+        if ai_lm.exists():
+            from PIL import Image
+
+            from render import P
+            plate = Image.open(ai_lm).convert("RGBA")
+            # Crop interior slightly to drop outer feathered border cleanly.
+            pw, ph = plate.size
+            mx, my = round(pw * 0.14), round(ph * 0.14)
+            inner = plate.crop((mx, my, pw - mx, ph - my))
+            bg = Image.new("RGB", inner.size, P["bg"])
+            bg.paste(inner.convert("RGB"))
+            bg.resize(THUMB, Image.Resampling.LANCZOS).save(path, format="WEBP", quality=86, method=6)
+            return
+
     name = detail_map(lon, lat)
     if W.get("name") != name:
         iso = make_iso(MAPS[name])
@@ -86,10 +105,18 @@ def thumbnail(lon, lat, path, z=0.0):
     iso = W["iso"]
     x, y = iso.xy(*iso.en(lon, lat), z)
     w, h = THUMB
-    render_region(round(x - w / 2), round(y - h * (0.5 if z else 0.62)), w, h).save(path, format="WEBP", lossless=True)
+    # Render a tighter frame and upscale if inside island px=0.25 so thumbnail stays legible.
+    if MAPS[name]["px"] < 0.5:
+        rw, rh = w // 2, h // 2
+        img = render_region(round(x - rw / 2), round(y - rh * (0.5 if z else 0.62)), rw, rh)
+        img = img.resize(THUMB, Image.Resampling.NEAREST)
+    else:
+        img = render_region(round(x - w / 2), round(y - h * (0.5 if z else 0.62)), w, h)
+    path.write_bytes(encode_tile_webp(img))
 
 
 def main():
+    assert "sri-lanka" in AREAS
     cfg = MAPS["island"]
     iso = make_iso(cfg)
     src = Source(cfg["area"])
@@ -103,9 +130,11 @@ def main():
             print(f"{lid:22} snapped to {matched!r} ({d:.0f} m away)")
         else:
             print(f"{lid:22} NOT FOUND in data, using curated position")
-        thumbnail(lon, lat, thumbs / f"{lid}.webp", THUMB_Z.get(lid, 0.0))
+        thumb_path = thumbs / f"{lid}.webp"
+        thumbnail(lon, lat, thumb_path, THUMB_Z.get(lid, 0.0), lid=lid)
+        thumb_v = hashlib.sha1(thumb_path.read_bytes()).hexdigest()[:8]
         out.append(dict(id=lid, name=name, si=si, ta=ta, blurb=blurb, aliases=aliases,
-                        lon=round(lon, 6), lat=round(lat, 6), thumb=f"landmarks/{lid}.webp"))
+                        lon=round(lon, 6), lat=round(lat, 6), thumb=f"landmarks/{lid}.webp?v={thumb_v}"))
     (OUT / "landmarks.json").write_text(json.dumps(out, ensure_ascii=False, indent=1))
     print(f"{len(out)} landmarks written")
 

@@ -1,21 +1,23 @@
-"""Render maps as huge isometric pixel-art images, tiled as Deep Zoom (DZI) pyramids.
+"""Render maps as huge isometric pixel-art images, tiled as sparse Deep Zoom (DZI) pyramids.
 
-All maps share one projection frame (the Sri Lanka bbox), so a detailed city map is an exact,
-scaled sub-rectangle of the island map and the site can stack it on top as an overlay.
+All maps share one projection frame (the Sri Lanka bbox), so every detailed city/heritage map
+is an exact, scaled sub-rectangle of the island map and the site can stack it on top as an overlay.
 
-Each 4096px region is rendered independently in a worker process, querying only the features
-it needs through an R-tree index, so memory stays flat no matter how big the map is.
-
-site/public/tiles/
-  world.json                  projection frame + every built map's placement
-  <map>/<map>.dzi, <map>/<map>_files/<level>/<col>_<row>.webp
-  <map>/places.json           [name, category, lon, lat, score] search index, best first
-site/app/opengraph-image.png  social preview crop around the Lotus Tower
+Optimizations:
+- 512x512 tiles (~4x fewer HTTP requests and filesystem inodes than 256x256)
+- Sparse empty-tile skipping (pure background / pure transparent tiles are never written or fetched)
+- Content-addressed canonical ocean dedup in <map>/_c/<hash>.webp (shared URL + browser cache reuse)
+- Adaptive WebP encoding (lossless m6 for flat pixel art, lossy q86 when smaller on AI/downsampled tiles)
+- Optional stitched AI overview injected at Level 13 for the island map
+- Compact RLE tile manifest (<map>/manifest.json) + prefix-sharded search index (<map>/places/)
 """
 
 import argparse
 import copy
+import errno
 import hashlib
+import io
+import itertools
 import json
 import math
 import os
@@ -32,6 +34,8 @@ from shapely.affinity import translate
 from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
+from ai_assets import PatchRegistry, load_island_overview
+from elevation import ElevationGrid
 from fetch_overture import AREAS, DATA, LAYERS, ROOT, TILES
 from render import (
     SHADOW,
@@ -52,7 +56,7 @@ from render import (
     polys,
 )
 
-TILE = 256
+TILE = 512
 REGION = 4096
 MAX_H = 360
 FETCH_MARGIN = 300  # metres: buildings just south of a region still poke up into it (landmarks are drawn separately)
@@ -68,8 +72,12 @@ BUD = [(7, 226), (14, 236), (21, 248), (23, 258), (22, 266), (17, 277), (9, 287)
 FADE_SEA, FADE_LAND = 10000, 1500  # metres
 
 MAPS = {
-    "island": dict(area="sri-lanka", px=0.5, overlay=False, min_confidence=0.8, region=2048),
+    "island": dict(area="sri-lanka", px=0.25, overlay=False, min_confidence=0.8, region=2048),
     "colombo": dict(area="colombo", px=2.0, overlay=True, min_confidence=0.6),
+    "kandy": dict(area="sri-lanka", bbox=AREAS["kandy"], px=2.0, overlay=True, min_confidence=0.7),
+    "galle": dict(area="sri-lanka", bbox=AREAS["galle"], px=2.0, overlay=True, min_confidence=0.7),
+    "sigiriya": dict(area="sri-lanka", bbox=AREAS["sigiriya"], px=2.0, overlay=True, min_confidence=0.7),
+    "jaffna": dict(area="sri-lanka", bbox=AREAS["jaffna"], px=1.5, overlay=True, min_confidence=0.7),
 }
 
 
@@ -78,6 +86,8 @@ def packed(c):
 
 
 SIMPLE = np.array([packed(P["bg"]), packed(P["ocean"]), packed(P["wave"])], dtype=np.uint32)
+EMPTY_CODE = 0
+NORMAL_CODE = 1
 
 
 # ---------- geometry helpers ----------
@@ -99,8 +109,12 @@ def overlaps(bx, w, h):
     return bx[2] >= 0 and bx[0] <= w and bx[3] >= 0 and bx[1] <= h
 
 
+def map_bbox(cfg):
+    return cfg.get("bbox", AREAS[cfg["area"]])
+
+
 def make_iso(cfg):
-    return Iso(AREAS[cfg["area"]], cfg["px"], MAX_H, frame=FRAME)
+    return Iso(map_bbox(cfg), cfg["px"], MAX_H, frame=FRAME)
 
 
 # ---------- Lotus Tower landmark ----------
@@ -177,7 +191,7 @@ def build_index(area):
 class Source:
     def __init__(self, area):
         self.con = duckdb.connect(str(index_path(area)), read_only=True,
-                                  config={"memory_limit": "1GB", "threads": 2})  # one per worker: keep each small
+                                  config={"memory_limit": "768MB", "threads": 2})  # one per worker: keep each small
         self.con.execute("LOAD spatial")
         self.tables = {r[0] for r in self.con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
 
@@ -213,6 +227,91 @@ def env_ll(iso, bounds, margin=0.0):
     return lo[0], lo[1], hi[0], hi[1]
 
 
+# ---------- encoding & RLE manifest helpers ----------
+
+def encode_tile_webp(img: Image.Image) -> bytes:
+    """Lossless WebP (m4) for flat pixel art; fast lossy q86 (m4) for rich AI/downsampled tiles."""
+    if img.getcolors(maxcolors=512) is None:
+        buf = io.BytesIO()
+        img.save(buf, format="WEBP", quality=86, alpha_quality=95, method=4)
+        return buf.getvalue()
+    buf = io.BytesIO()
+    img.save(buf, format="WEBP", lossless=True, quality=75, method=4)
+    return buf.getvalue()
+
+
+def rle_encode_grid(grid: np.ndarray) -> list[int]:
+    flat = np.asarray(grid, dtype=np.int32).ravel()
+    if flat.size == 0:
+        return []
+    out: list[int] = []
+    cur = int(flat[0])
+    run = 1
+    for v in flat[1:]:
+        iv = int(v)
+        if iv == cur:
+            run += 1
+        else:
+            out.extend((run, cur))
+            cur = iv
+            run = 1
+    out.extend((run, cur))
+    return out
+
+
+def rle_decode_grid(rle: list[int], cols: int, rows: int) -> np.ndarray:
+    total = cols * rows
+    out = np.zeros(total, dtype=np.int32)
+    pos = 0
+    for i in range(0, len(rle), 2):
+        count = int(rle[i])
+        code = int(rle[i + 1])
+        out[pos : min(pos + count, total)] = code
+        pos += count
+    return out.reshape((rows, cols))
+
+
+def write_canonical(canon_dir: Path, key: str, img: Image.Image) -> str:
+    """Atomically store a canonical tile once by content hash; returns filename."""
+    fname = f"{key}.webp"
+    canon = canon_dir / fname
+    if not canon.exists():
+        tmp = canon_dir / f"{key}.{os.getpid()}.tmp"
+        try:
+            tmp.write_bytes(encode_tile_webp(img))
+            os.link(tmp, canon)
+        except FileExistsError:
+            pass
+        finally:
+            tmp.unlink(missing_ok=True)
+    return fname
+
+
+def classify_and_save_tile(img: Image.Image, path: Path, canon_dir: Path, overlay: bool) -> str | int:
+    """Save tile with empty-skipping and canonical dedup.
+
+    Returns 0 (empty, skipped), 1 (written to path), or canonical filename str (stored once in canon_dir).
+    """
+    a = np.asarray(img)
+    if overlay:
+        if img.mode == "RGBA" and (a[..., 3] == 0).all():
+            return EMPTY_CODE
+        opaque = img.mode != "RGBA" or (a[..., 3] == 255).all()
+    else:
+        if (a[..., :3] == P["bg"]).all():
+            return EMPTY_CODE
+        opaque = True
+
+    if opaque and img.size == (TILE, TILE):
+        rgb = a[..., :3].astype(np.uint32)
+        if np.isin((rgb[..., 0] << 16) | (rgb[..., 1] << 8) | rgb[..., 2], SIMPLE).all():
+            key = hashlib.sha1(a.tobytes()).hexdigest()[:12]
+            return write_canonical(canon_dir, key, img)
+
+    path.write_bytes(encode_tile_webp(img))
+    return NORMAL_CODE
+
+
 # ---------- region rendering (runs in workers) ----------
 
 W = {}
@@ -220,11 +319,17 @@ W = {}
 
 def init_worker(name, featured):
     cfg = MAPS[name]
-    W.update(name=name, cfg=cfg, iso=make_iso(cfg), src=Source(cfg["area"]), featured=featured)
+    patches = PatchRegistry()
+    elevation = None if cfg["overlay"] else ElevationGrid.load()
+    W.update(name=name, cfg=cfg, iso=make_iso(cfg), src=Source(cfg["area"]),
+             featured=featured, patches=patches, elevation=elevation)
 
 
 def render_region(rx, ry, w, h):
     iso, src, featured = W["iso"], W["src"], W["featured"]
+    patches = W.get("patches")
+    elevation = W.get("elevation")
+    map_name = W.get("name", "")
     v = copy.copy(iso)
     v.ox, v.oy, v.w, v.h = iso.ox + rx, iso.oy + ry, w, h
     region = Polygon([unproject(iso, rx + dx, ry + dy) for dx, dy in ((-8, -8), (w + 8, -8), (w + 8, h + 8), (-8, h + 8))])
@@ -234,7 +339,11 @@ def render_region(rx, ry, w, h):
         return img
 
     ground_env = env_ll(iso, v.clip.bounds)
-    img = draw_ground(img, v, GroundLayers(v, lambda layer: src.fetch(layer, ground_env)), phase=(ry % TILE, rx % TILE))
+    # v.ox/v.oy already include (rx, ry), so pass region_origin=(0, 0) to elevation.shade(v, ...).
+    img = draw_ground(
+        img, v, GroundLayers(v, lambda layer: src.fetch(layer, ground_env)),
+        phase=(ry % 256, rx % 256), elevation=elevation, region_origin=(0, 0),
+    )
 
     near = env_ll(iso, v.clip.bounds, FETCH_MARGIN)
     items, shadows = [], []
@@ -260,7 +369,11 @@ def render_region(rx, ry, w, h):
             g = iso.to_m(f["g"])
             if iso.clip.contains(g) and overlaps(screen_box(v, [g.x], [g.y], 10, pad=12), w, h):
                 items.append(((g.x + g.y) * C, 1, g, f["id"], None))
+
+    has_ai_lotus = patches is not None and patches.has_patch("lotus-tower", map_name)
     for f in featured:
+        if f["kind"] == "lotus" and has_ai_lotus:
+            continue
         if overlaps(screen_box(v, [f["x"] - 45, f["x"] + 45], [f["y"] - 45, f["y"] + 45], LOTUS_TOP + 5), w, h):
             items.append(((f["x"] + f["y"]) * C, 2, Point(f["x"], f["y"]), f["kind"], None))
 
@@ -277,6 +390,9 @@ def render_region(rx, ry, w, h):
             draw_tree(d, v, g.x, g.y, a)
         else:
             draw_lotus(d, v, g.x, g.y)
+
+    if patches is not None:
+        patches.composite_region(img, iso, map_name, rx, ry)
     return img
 
 
@@ -286,23 +402,58 @@ def with_alpha(img):
     return Image.fromarray(np.dstack([a, alpha]), "RGBA")
 
 
+def feather_overlay_alpha(iso, img, rx, ry):
+    """Feather overlay edges smoothly into the island map, with a wider fade over open ocean."""
+    w, h = img.size
+    a = np.asarray(img)
+    drawn = (a != P["bg"]).any(-1)
+    if not drawn.any():
+        return Image.fromarray(np.dstack([a, np.zeros((h, w), dtype=np.uint8)]), "RGBA")
+    e0, n0, e1, n1 = iso.clip.bounds
+    fade_m = min(600.0, 0.16 * min(e1 - e0, n1 - n0))
+    sea_fade_m = max(fade_m * 2.2, 900.0)
+    d = edge_distance(iso, rx, ry, w, h)
+    rgb = a.astype(np.uint32)
+    packed_rgb = (rgb[..., 0] << 16) | (rgb[..., 1] << 8) | rgb[..., 2]
+    is_sea = np.isin(packed_rgb, SIMPLE[1:])
+    band = np.where(is_sea, sea_fade_m, fade_m)
+    tt = np.clip(d / band, 0.0, 1.0)
+    ease = 1.0 - (1.0 - tt) ** 2
+    alpha = np.round(255.0 * ease * drawn).astype(np.uint8)
+    return Image.fromarray(np.dstack([a, alpha]), "RGBA")
+
+
 def link_canonical(store, key, path, make):
-    canon = store / f"{key}.webp"
-    if not canon.exists():
-        tmp = store / f"{key}.{os.getpid()}.tmp"
-        make().save(tmp, format="WEBP", lossless=True, method=4)
-        os.replace(tmp, canon)
-    os.link(canon, path)
+    img = None
+    for idx in itertools.count():
+        canon = store / (f"{key}.webp" if idx == 0 else f"{key}-{idx}.webp")
+        if not canon.exists():
+            if img is None:
+                img = make()
+            tmp = store / f"{key}.{os.getpid()}.tmp"
+            try:
+                img.save(tmp, format="WEBP", lossless=True, method=4)
+                os.link(tmp, canon)  # atomic publish: never replace an existing canon while peers link to it
+            except FileExistsError:
+                pass
+            finally:
+                tmp.unlink(missing_ok=True)
+        try:
+            os.link(canon, path)
+            return
+        except OSError as e:
+            if e.errno != errno.EMLINK:  # ext4 caps hard links at 65,000 per inode; roll over to a new shard
+                raise
 
 
 def save_tile(img, path, store):
-    """Write a tile; plain sea/blank tiles are stored once and hard-linked everywhere else."""
+    """Legacy helper: write a tile; plain sea/blank tiles are stored once and hard-linked."""
     a = np.asarray(img)
     if img.size == (TILE, TILE):
         rgb = a[..., :3].astype(np.uint32)
         if np.isin((rgb[..., 0] << 16) | (rgb[..., 1] << 8) | rgb[..., 2], SIMPLE).all():
             return link_canonical(store, hashlib.sha1(a.tobytes()).hexdigest(), path, lambda: img)
-    img.save(path, format="WEBP", lossless=True, method=4)
+    path.write_bytes(encode_tile_webp(img))
 
 
 def edge_distance(iso, rx, ry, w, h):
@@ -337,38 +488,23 @@ def fade_edges(iso, img, rx, ry):
 
 
 def region_task(job):
-    rx, ry, w, h, top, store = job
+    rx, ry, w, h, top, canon_dir = job
+    overlay = W["cfg"]["overlay"]
     img = render_region(rx, ry, w, h)
-    if W["cfg"]["overlay"]:
-        img = with_alpha(img)
+    if overlay:
+        img = feather_overlay_alpha(W["iso"], img, rx, ry)
     else:
         img = fade_edges(W["iso"], img, rx, ry)
+    results = []
+    top_p, canon_p = Path(top), Path(canon_dir)
     for tx in range(0, w, TILE):
         for ty in range(0, h, TILE):
-            save_tile(img.crop((tx, ty, min(tx + TILE, w), min(ty + TILE, h))),
-                      Path(top) / f"{(rx + tx) // TILE}_{(ry + ty) // TILE}.webp", Path(store))
-    return rx, ry
-
-
-def fade_column(job):
-    """Apply the edge fade to already-rendered top-level tiles in one column (for maps rendered before it existed)."""
-    top, store, col, rows = job
-    top, store, iso = Path(top), Path(store), W["iso"]
-    changed = 0
-    for row in range(rows):
-        path = top / f"{col}_{row}.webp"
-        if not path.exists():
-            continue
-        img = Image.open(path).convert("RGB")
-        if not near_edge(iso, col * TILE, row * TILE, *img.size):
-            continue
-        faded = fade_edges(iso, img, col * TILE, row * TILE)
-        if np.array_equal(np.asarray(faded), np.asarray(img)):
-            continue
-        path.unlink()  # the file may be a hard link shared with every other plain-sea tile: never write through it
-        save_tile(faded, path, store)
-        changed += 1
-    return changed
+            col, row = (rx + tx) // TILE, (ry + ty) // TILE
+            crop = img.crop((tx, ty, min(tx + TILE, w), min(ty + TILE, h)))
+            res = classify_and_save_tile(crop, top_p / f"{col}_{row}.webp", canon_p, overlay)
+            if res != EMPTY_CODE:
+                results.append((col, row, res))
+    return results
 
 
 # ---------- pyramid ----------
@@ -384,50 +520,172 @@ def shrink(img, mode, size=(TILE, TILE)):
 
 
 def parent_task(job):
-    files, store, lv, col, dims, overlay = job
-    files, store = Path(files), Path(store)
+    files, canon_dir, lv, col, dims, overlay, child_col_data = job
+    files_p, canon_p = Path(files), Path(canon_dir)
     (lw, lh), (cw, ch) = dims
     mode, bg = ("RGBA", (0, 0, 0, 0)) if overlay else ("RGB", P["bg"])
-    for row in range(math.ceil(lh / TILE)):
+    out_entries = []
+    rows = math.ceil(lh / TILE)
+    for row in range(rows):
         x0, y0 = col * TILE, row * TILE
         tw, th = min(TILE, lw - x0), min(TILE, lh - y0)
-        kids = [(dc, dr, files / str(lv + 1) / f"{col * 2 + dc}_{row * 2 + dr}.webp")
-                for dc in (0, 1) for dr in (0, 1)
-                if (col * 2 + dc) * TILE < cw and (row * 2 + dr) * TILE < ch]
-        out = files / str(lv) / f"{col}_{row}.webp"
+        kids = []
+        for dc in (0, 1):
+            for dr in (0, 1):
+                kc, kr = col * 2 + dc, row * 2 + dr
+                if kc * TILE < cw and kr * TILE < ch:
+                    kval = child_col_data.get((dc, kr), EMPTY_CODE)
+                    if kval != EMPTY_CODE:
+                        kids.append((dc, dr, kc, kr, kval))
+        if not kids:
+            continue
+
+        out = files_p / str(lv) / f"{col}_{row}.webp"
 
         def compose(crop=True, kids=kids, tw=tw, th=th, x0=x0, y0=y0):
             canvas = Image.new(mode, (TILE * 2, TILE * 2), bg)
-            for dc, dr, path in kids:
-                canvas.paste(Image.open(path).convert(mode), (dc * TILE, dr * TILE))
+            for dc, dr, kc, kr, kval in kids:
+                p = (canon_p / kval) if isinstance(kval, str) else (files_p / str(lv + 1) / f"{kc}_{kr}.webp")
+                canvas.paste(Image.open(p).convert(mode), (dc * TILE, dr * TILE))
             if crop:
                 canvas = canvas.crop((0, 0, min(tw * 2, cw - x0 * 2), min(th * 2, ch - y0 * 2)))
             return shrink(canvas, mode, (tw, th))
 
-        stats = [k[2].stat() for k in kids]
-        if (len(kids) == 4 and (tw, th) == (TILE, TILE) and len({s.st_ino for s in stats}) == 1
-                and stats[0].st_nlink > 1):
-            link_canonical(store, f"parent-{stats[0].st_ino}", out, lambda: compose(crop=False))
+        if (len(kids) == 4 and (tw, th) == (TILE, TILE)
+                and isinstance(kids[0][4], str) and len({k[4] for k in kids}) == 1):
+            key = hashlib.sha1(f"parent-{kids[0][4]}".encode()).hexdigest()[:12]
+            res = write_canonical(canon_p, key, compose(crop=False))
         else:
-            compose().save(out, format="WEBP", lossless=True, method=4)
-    return col
+            res = classify_and_save_tile(compose(), out, canon_p, overlay)
+        if res != EMPTY_CODE:
+            out_entries.append((col, row, res))
+    return out_entries
 
 
-def build_pyramid(pool, files, store, W_, H_, overlay):
+def inject_overview_level(ov_img: Image.Image, lv: int, lw: int, lh: int, files: Path, canon_dir: Path) -> dict:
+    if ov_img.size != (lw, lh):
+        ov_img = ov_img.resize((lw, lh), Image.Resampling.LANCZOS)
+    lv_dir = files / str(lv)
+    lv_dir.mkdir(parents=True, exist_ok=True)
+    entries = {}
+    cols = math.ceil(lw / TILE)
+    rows = math.ceil(lh / TILE)
+    for row in range(rows):
+        for col in range(cols):
+            x0, y0 = col * TILE, row * TILE
+            crop = ov_img.crop((x0, y0, min(x0 + TILE, lw), min(y0 + TILE, lh)))
+            res = classify_and_save_tile(crop, lv_dir / f"{col}_{row}.webp", canon_dir, False)
+            if res != EMPTY_CODE:
+                entries[(col, row)] = res
+    return entries
+
+
+def blend_l14_with_overview(ov_img: Image.Image, lv: int, lw: int, lh: int, files: Path, canon_dir: Path, cur: dict):
+    """Cross-blend land tiles at level 14 with 28% upscaled L13 AI overview for a seamless zoom transition."""
+    ov_up = ov_img.resize((lw, lh), Image.Resampling.LANCZOS)
+    lv_dir = files / str(lv)
+    blended_count = 0
+    for (col, row), val in list(cur.items()):
+        if isinstance(val, str):
+            continue  # leave canonical ocean/bg tiles untouched
+        tile_path = lv_dir / f"{col}_{row}.webp"
+        if not tile_path.exists():
+            continue
+        t_img = Image.open(tile_path).convert("RGB")
+        t_arr = np.asarray(t_img, dtype=np.float32)
+        x0, y0 = col * TILE, row * TILE
+        ov_crop = np.asarray(ov_up.crop((x0, y0, min(x0 + TILE, lw), min(y0 + TILE, lh))), dtype=np.float32)
+        # Only blend land pixels (exclude bg, pure ocean, coastal shallow, and wave highlights).
+        is_bg = np.all(np.abs(t_arr - np.array(P["bg"], np.float32)) < 4, axis=-1)
+        is_ocean = np.all(np.abs(t_arr - np.array(P["ocean"], np.float32)) < 8, axis=-1)
+        mask = ~(is_bg | is_ocean)
+        if not mask.any():
+            continue
+        out = t_arr.copy()
+        out[mask] = t_arr[mask] * 0.72 + ov_crop[mask] * 0.28
+        tile_path.write_bytes(encode_tile_webp(Image.fromarray(np.clip(np.round(out), 0, 255).astype(np.uint8))))
+        blended_count += 1
+    print(f"  cross-blended {blended_count} L{lv} land tiles with AI overview", flush=True)
+
+
+def build_pyramid(pool, files: Path, canon_dir: Path, W_: int, H_: int, overlay: bool,
+                  top_entries: dict, overview_img: Image.Image | None = None, overview_level: int = 13,
+                  start_level: int | None = None):
     levels = math.ceil(math.log2(max(W_, H_))) + 1
     dims = level_dims(W_, H_, levels)
-    for lv in range(levels - 2, -1, -1):
-        (files / str(lv)).mkdir()
-        jobs = [(str(files), str(store), lv, col, (dims[lv], dims[lv + 1]), overlay)
-                for col in range(math.ceil(dims[lv][0] / TILE))]
-        for _ in pool.imap_unordered(parent_task, jobs, chunksize=4):
-            pass
+    level_entries: dict[int, dict] = {}
+    if start_level is None:
+        level_entries[levels - 1] = top_entries
+        lv_range = range(levels - 2, -1, -1)
+    else:
+        level_entries[start_level] = top_entries
+        lv_range = range(start_level - 1, -1, -1)
+
+    for lv in lv_range:
+        (files / str(lv)).mkdir(exist_ok=True)
+        if overview_img is not None and not overlay and lv == overview_level:
+            lw, lh = dims[lv]
+            level_entries[lv] = inject_overview_level(overview_img, lv, lw, lh, files, canon_dir)
+            print(f"  injected AI island overview at level {lv} ({lw}x{lh}, {len(level_entries[lv])} non-empty tiles)", flush=True)
+            continue
+
+        child = level_entries[lv + 1]
+        by_col: dict[int, list[tuple[int, object]]] = {}
+        for (c, r), val in child.items():
+            by_col.setdefault(c, []).append((r, val))
+        cols = math.ceil(dims[lv][0] / TILE)
+        jobs = []
+        for col in range(cols):
+            sub = {}
+            for dc in (0, 1):
+                for r, val in by_col.get(col * 2 + dc, ()):
+                    sub[(dc, r)] = val
+            if sub:
+                jobs.append((str(files), str(canon_dir), lv, col, (dims[lv], dims[lv + 1]), overlay, sub))
+        cur = {}
+        for out_list in pool.imap_unordered(parent_task, jobs, chunksize=4):
+            for c, r, val in out_list:
+                cur[(c, r)] = val
+        if overview_img is not None and not overlay and lv == overview_level + 1:
+            blend_l14_with_overview(overview_img, lv, dims[lv][0], dims[lv][1], files, canon_dir, cur)
+        level_entries[lv] = cur
+    return levels, dims, level_entries
+
+
+def build_manifest(W_: int, H_: int, levels: int, dims: list[tuple[int, int]], level_entries: dict[int, dict]) -> dict:
+    canonical_files: list[str] = []
+    canon_to_code: dict[str, int] = {}
+    encoded_levels: dict[str, list[int]] = {}
+    for lv in range(levels):
+        lw, lh = dims[lv]
+        cols = math.ceil(lw / TILE)
+        rows = math.ceil(lh / TILE)
+        grid = np.zeros((rows, cols), dtype=np.int32)
+        for (c, r), val in level_entries.get(lv, {}).items():
+            if isinstance(val, str):
+                code = canon_to_code.get(val)
+                if code is None:
+                    code = 2 + len(canonical_files)
+                    canonical_files.append(val)
+                    canon_to_code[val] = code
+                grid[r, c] = code
+            else:
+                grid[r, c] = NORMAL_CODE
+        encoded_levels[str(lv)] = rle_encode_grid(grid)
+    return dict(
+        tileSize=TILE,
+        width=W_,
+        height=H_,
+        maxLevel=levels - 1,
+        canonical=canonical_files,
+        levels=encoded_levels,
+    )
 
 
 # ---------- search index ----------
 
 def build_places(src, cfg):
-    bx0, by0, bx1, by1 = AREAS[cfg["area"]]
+    bx0, by0, bx1, by1 = map_bbox(cfg)
     inside = f"ST_Intersects(geometry, ST_MakeEnvelope({bx0}, {by0}, {bx1}, {by1}))"
     rows = [(n, c or "building", x, y, 1.0, 50.0) for n, c, x, y in src.con.execute(
         f"SELECT name, class, ST_X(ST_Centroid(geometry)), ST_Y(ST_Centroid(geometry)) FROM buildings "
@@ -444,9 +702,26 @@ def build_places(src, cfg):
         key = (name.lower(), round(lon * mx / cell), round(lat * my / cell))
         if key not in seen:
             seen.add(key)
-            out.append([name, cat, round(lon, 6), round(lat, 6), round(score, 2)])
+            out.append([name, cat, round(lon, 5), round(lat, 5), round(score, 2)])
     out.sort(key=lambda t: (-t[4], t[0].lower()))
     return out
+
+
+def write_places_shards(out_dir: Path, places: list):
+    shards_dir = out_dir / "places"
+    if shards_dir.exists():
+        shutil.rmtree(shards_dir)
+    shards_dir.mkdir(parents=True)
+    top = places[:1500]
+    (shards_dir / "top.json").write_text(json.dumps(top, ensure_ascii=False, separators=(",", ":")))
+    buckets: dict[str, list] = {}
+    for p in places:
+        ch = p[0].strip().lower()[:1]
+        key = ch if (ch.isascii() and ch.isalnum()) else "_"
+        buckets.setdefault(key, []).append(p)
+    for key, items in buckets.items():
+        (shards_dir / f"{key}.json").write_text(json.dumps(items, ensure_ascii=False, separators=(",", ":")))
+    return len(buckets)
 
 
 # ---------- main ----------
@@ -455,86 +730,120 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("map", choices=MAPS)
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
-    ap.add_argument("--fade-only", action="store_true", help="fade the edges of an existing base map, rebuild its pyramid")
+    ap.add_argument("--skip-overview", action="store_true", help="do not inject AI island_overview.webp at level 13")
+    ap.add_argument("--overview-only", action="store_true", help="build island levels 0..13 only from island_overview.webp")
     args = ap.parse_args()
     cfg = MAPS[args.map]
     t0 = time.time()
-    if args.fade_only:
-        return fade_existing(args, cfg, t0)
 
     build_index(cfg["area"])
     iso = make_iso(cfg)
     src = Source(cfg["area"])
     featured = src.featured(iso)
     W_, H_ = iso.w, iso.h
-    out = OUT / args.map
+    levels = math.ceil(math.log2(max(W_, H_))) + 1
+    dims = level_dims(W_, H_, levels)
+
+    # Atomic staging: build completely into .<map>.tmp before swapping over live tiles.
+    final_out = OUT / args.map
+    out = OUT / f".{args.map}.tmp"
     if out.exists():
         shutil.rmtree(out)
-    files, store = out / f"{args.map}_files", out / "_store"
-    levels = math.ceil(math.log2(max(W_, H_))) + 1
-    top = files / str(levels - 1)
-    top.mkdir(parents=True)
-    store.mkdir()
-    R = cfg.get("region", REGION)  # dense low-zoom maps need smaller regions to bound worker memory
-    jobs = [(rx, ry, min(R, W_ - rx), min(R, H_ - ry), str(top), str(store))
-            for ry in range(0, H_, R) for rx in range(0, W_, R)]
-    print(f"{args.map}: {W_}x{H_}px, {len(jobs)} regions, {levels} levels, {args.workers} workers", flush=True)
+    files, canon_dir = out / f"{args.map}_files", out / "_c"
+    canon_dir.mkdir(parents=True)
 
-    with get_context("spawn").Pool(args.workers, initializer=init_worker, initargs=(args.map, featured),
-                                     maxtasksperchild=100) as pool:
-        for i, _ in enumerate(pool.imap_unordered(region_task, jobs), 1):
-            if i % max(1, len(jobs) // 20) == 0 or i == len(jobs):
-                print(f"  regions {i}/{len(jobs)} ({time.time() - t0:.0f}s)", flush=True)
-        build_pyramid(pool, files, store, W_, H_, cfg["overlay"])
+    ov_img = None
+    if args.map == "island" and not args.skip_overview:
+        ov_img = load_island_overview()
+        if ov_img is not None:
+            print(f"  loaded AI island overview: {ov_img.size}", flush=True)
+
+    if args.overview_only:
+        assert args.map == "island" and ov_img is not None, "--overview-only requires island + island_overview.webp"
+        ov_lv = 13
+        lw, lh = dims[ov_lv]
+        top_entries = inject_overview_level(ov_img, ov_lv, lw, lh, files, canon_dir)
+        print(f"island --overview-only: level {ov_lv} ({lw}x{lh}, {len(top_entries)} tiles)", flush=True)
+        with get_context("spawn").Pool(min(args.workers, 4)) as pool:
+            levels, dims, level_entries = build_pyramid(
+                pool, files, canon_dir, W_, H_, False, top_entries,
+                overview_img=ov_img, overview_level=ov_lv, start_level=ov_lv,
+            )
+    else:
+        top = files / str(levels - 1)
+        top.mkdir(parents=True)
+        R = cfg.get("region", REGION)
+        jobs = [(rx, ry, min(R, W_ - rx), min(R, H_ - ry), str(top), str(canon_dir))
+                for ry in range(0, H_, R) for rx in range(0, W_, R)]
+        print(f"{args.map}: {W_}x{H_}px, {len(jobs)} regions, {levels} levels, tile={TILE}px, {args.workers} workers", flush=True)
+        top_entries = {}
+        with get_context("spawn").Pool(args.workers, initializer=init_worker, initargs=(args.map, featured),
+                                         maxtasksperchild=80) as pool:
+            for i, res_list in enumerate(pool.imap_unordered(region_task, jobs), 1):
+                for c, r, val in res_list:
+                    top_entries[(c, r)] = val
+                if i % max(1, len(jobs) // 20) == 0 or i == len(jobs):
+                    print(f"  regions {i}/{len(jobs)} ({time.time() - t0:.0f}s)", flush=True)
+            levels, dims, level_entries = build_pyramid(
+                pool, files, canon_dir, W_, H_, cfg["overlay"], top_entries,
+                overview_img=ov_img, overview_level=13,
+            )
     print(f"  pyramid done ({time.time() - t0:.0f}s)", flush=True)
 
+    manifest = build_manifest(W_, H_, levels, dims, level_entries)
+    (out / "manifest.json").write_text(json.dumps(manifest, separators=(",", ":")))
     (out / f"{args.map}.dzi").write_text(
         f'<?xml version="1.0" encoding="UTF-8"?>\n<Image xmlns="http://schemas.microsoft.com/deepzoom/2008" '
         f'TileSize="{TILE}" Overlap="0" Format="webp"><Size Width="{W_}" Height="{H_}"/></Image>\n')
     places = build_places(src, cfg)
     (out / "places.json").write_text(json.dumps(places, ensure_ascii=False, separators=(",", ":")))
+    n_shards = write_places_shards(out, places)
 
-    entry = dict(dzi=f"{args.map}/{args.map}.dzi", places=f"{args.map}/places.json", width=W_, height=H_,
-                 px=iso.px, ox=iso.ox, oy=iso.oy, overlay=cfg["overlay"], bbox=AREAS[cfg["area"]])
+    ver = hashlib.sha1(f"{args.map}-{time.time_ns()}".encode()).hexdigest()[:8]
+    entry = dict(
+        v=ver,
+        dzi=f"{args.map}/{args.map}.dzi",
+        manifest=f"{args.map}/manifest.json",
+        places=f"{args.map}/places.json",
+        placesShards=f"{args.map}/places",
+        tileSize=TILE,
+        width=W_,
+        height=H_,
+        px=iso.px,
+        ox=iso.ox,
+        oy=iso.oy,
+        overlay=cfg["overlay"],
+        bbox=list(map_bbox(cfg)),
+    )
     lotus = next((f for f in featured if f["kind"] == "lotus"), None)
-    if lotus and cfg["px"] >= 1:
+    if lotus and args.map == "colombo":
         init_worker(args.map, featured)
         sx, sy = iso.xy(lotus["x"], lotus["y"], 176)
         render_region(round(sx) - 600, round(sy) - 315, 1200, 630).save(ROOT / "site" / "app" / "opengraph-image.png", optimize=True)
         lon, lat = iso.to_ll(*unproject(iso, *iso.xy(lotus["x"], lotus["y"], 150)))
         entry["start"] = dict(lon=round(lon, 6), lat=round(lat, 6))
 
+    # Atomically swap staged tile directory over live directory.
+    old_out = OUT / f".{args.map}.old"
+    if old_out.exists():
+        shutil.rmtree(old_out)
+    if final_out.exists():
+        final_out.rename(old_out)
+    out.rename(final_out)
+    if old_out.exists():
+        shutil.rmtree(old_out)
+
     world_path = OUT / "world.json"
     world = json.loads(world_path.read_text()) if world_path.exists() else {"maps": {}}
+    world["v"] = ver
     world["frame"] = dict(lon0=iso.lon0, lat0=iso.lat0, mx=iso.mx, my=iso.my)
     world["maps"][args.map] = entry
-    world_path.write_text(json.dumps(world, indent=1))
-    n = sum(1 for _ in files.rglob("*.webp"))
-    print(f"done in {time.time() - t0:.0f}s: {n} tiles, {len(places)} searchable places")
-
-
-def fade_existing(args, cfg, t0):
-    assert not cfg["overlay"], "only base maps are faded"
-    iso = make_iso(cfg)
-    out = OUT / args.map
-    files, store = out / f"{args.map}_files", out / "_store"
-    marker = out / ".faded"
-    if marker.exists():
-        raise SystemExit(f"{args.map} is already faded; re-render it to change the fade")
-    levels = math.ceil(math.log2(max(iso.w, iso.h))) + 1
-    top = files / str(levels - 1)
-    cols, rows = math.ceil(iso.w / TILE), math.ceil(iso.h / TILE)
-    with get_context("spawn").Pool(args.workers, initializer=init_worker, initargs=(args.map, []),
-                                     maxtasksperchild=200) as pool:
-        changed = sum(pool.imap_unordered(fade_column, [(str(top), str(store), c, rows) for c in range(cols)], chunksize=8))
-        print(f"  faded {changed} edge tiles ({time.time() - t0:.0f}s)", flush=True)
-        for lv in range(levels - 1):
-            shutil.rmtree(files / str(lv))
-        for f in store.glob("parent-*.webp"):  # keyed by inode, which may since have been reused
-            f.unlink()
-        build_pyramid(pool, files, store, iso.w, iso.h, False)
-    marker.touch()
-    print(f"done in {time.time() - t0:.0f}s")
+    world_tmp = OUT / "world.json.tmp"
+    world_tmp.write_text(json.dumps(world, indent=1))
+    os.replace(world_tmp, world_path)
+    n_files = sum(1 for _ in (final_out / f"{args.map}_files").rglob("*.webp"))
+    n_canon = len(manifest["canonical"])
+    print(f"done in {time.time() - t0:.0f}s: {n_files} tiles + {n_canon} canonical, {len(places)} places ({n_shards} shards)")
 
 
 if __name__ == "__main__":

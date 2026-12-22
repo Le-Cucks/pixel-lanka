@@ -3,7 +3,7 @@
 WORKERS ?=
 W := $(if $(WORKERS),--workers $(WORKERS),)
 
-.PHONY: help setup data tiles island colombo landmarks dev build lint test typecheck check clean-out
+.PHONY: help setup data dem tiles island colombo kandy galle sigiriya jaffna landmarks dev build lint test typecheck check clean-out
 
 help: ## Show this help
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  \033[36m%-11s\033[0m %s\n", $$1, $$2}'
@@ -16,13 +16,28 @@ data: ## Download Overture data for Sri Lanka and Colombo (~15 min, ~2.4 GB)
 	uv run pipeline/fetch_overture.py sri-lanka
 	uv run pipeline/fetch_overture.py colombo
 
-tiles: island colombo landmarks ## Render every map and the landmark cards
+dem: ## Download SRTM/Terrarium elevation grid for Sri Lanka (~1.2 MB)
+	uv run pipeline/elevation.py
 
-island: ## Render the whole-island base map (~30 min)
+tiles: dem island colombo kandy galle sigiriya jaffna landmarks ## Render every map and the landmark cards
+
+island: ## Render the whole-island base map
 	uv run pipeline/tiles.py island $(W)
 
-colombo: ## Render the Colombo detail overlay (~1 min)
+colombo: ## Render the Colombo detail overlay
 	uv run pipeline/tiles.py colombo $(W)
+
+kandy: ## Render the Kandy heritage detail overlay
+	uv run pipeline/tiles.py kandy $(W)
+
+galle: ## Render the Galle Fort heritage detail overlay
+	uv run pipeline/tiles.py galle $(W)
+
+sigiriya: ## Render the Sigiriya heritage detail overlay
+	uv run pipeline/tiles.py sigiriya $(W)
+
+jaffna: ## Render the Jaffna heritage detail overlay
+	uv run pipeline/tiles.py jaffna $(W)
 
 landmarks: ## Snap landmarks to the data and render their thumbnails
 	uv run pipeline/landmarks.py

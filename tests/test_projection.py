@@ -1,18 +1,40 @@
-"""Projection, overlay alignment and edge fade. These need no downloaded data, so they run in CI."""
+"""Projection, overlay alignment, edge fade, RLE manifest, and AI patch compositing tests."""
 
+import errno
+import io
+import json
 import math
+import os
+from multiprocessing import get_context
 
 import numpy as np
 import pytest
 from PIL import Image
 
-from fetch_overture import AREAS
+from ai_assets import PatchRegistry
 from render import P
-from tiles import FADE_LAND, FADE_SEA, MAPS, edge_distance, fade_edges, level_dims, make_iso, unproject, with_alpha
+from tiles import (
+    FADE_LAND,
+    FADE_SEA,
+    MAPS,
+    edge_distance,
+    encode_tile_webp,
+    fade_edges,
+    feather_overlay_alpha,
+    level_dims,
+    link_canonical,
+    make_iso,
+    map_bbox,
+    rle_decode_grid,
+    rle_encode_grid,
+    unproject,
+    with_alpha,
+)
 
 ISLAND = make_iso(MAPS["island"])
 COLOMBO = make_iso(MAPS["colombo"])
 POINTS = [(79.8585, 6.9271), (80.6413, 7.2936), (80.0080, 9.6615), (81.2453, 8.5833), (80.2170, 6.0269)]
+OVERLAY_NAMES = [n for n, c in MAPS.items() if c["overlay"]]
 
 
 @pytest.mark.parametrize("lon,lat", POINTS)
@@ -27,24 +49,29 @@ def test_screen_round_trip(lon, lat):
     assert unproject(ISLAND, *ISLAND.xy(e, n)) == pytest.approx((e, n), abs=1e-6)
 
 
-def test_maps_share_one_frame():
-    # overlays only line up with the base map if every map projects from the same origin
-    assert (COLOMBO.lon0, COLOMBO.lat0, COLOMBO.mx, COLOMBO.my) == (ISLAND.lon0, ISLAND.lat0, ISLAND.mx, ISLAND.my)
+@pytest.mark.parametrize("name", OVERLAY_NAMES)
+def test_maps_share_one_frame(name):
+    ov = make_iso(MAPS[name])
+    assert (ov.lon0, ov.lat0, ov.mx, ov.my) == (ISLAND.lon0, ISLAND.lat0, ISLAND.mx, ISLAND.my)
 
 
-@pytest.mark.parametrize("lon,lat", [(79.8585, 6.9271), (79.86, 6.90), (79.84, 6.97)])
-def test_overlay_aligns_with_base(lon, lat):
-    """Mirror of site/lib/geo.ts placement(): a Colombo pixel lands on the same spot of the island image."""
-    k = ISLAND.px / COLOMBO.px
+@pytest.mark.parametrize("name", OVERLAY_NAMES)
+def test_overlay_aligns_with_base(name):
+    """Mirror of site/lib/geo.ts placement(): every overlay pixel lands on the exact island spot."""
+    ov = make_iso(MAPS[name])
+    bx0, by0, bx1, by1 = map_bbox(MAPS[name])
+    lon, lat = (bx0 + bx1) / 2, (by0 + by1) / 2
+    k = ISLAND.px / ov.px
     e, n = ISLAND.en(lon, lat)
-    cx, cy = COLOMBO.xy(e, n)
+    cx, cy = ov.xy(e, n)
     bx, by = ISLAND.xy(e, n)
-    assert (cx * k + (COLOMBO.ox * k - ISLAND.ox), cy * k + (COLOMBO.oy * k - ISLAND.oy)) == pytest.approx((bx, by), abs=1e-6)
+    assert (cx * k + (ov.ox * k - ISLAND.ox), cy * k + (ov.oy * k - ISLAND.oy)) == pytest.approx((bx, by), abs=1e-6)
 
 
-def test_colombo_is_inside_the_island_frame():
-    cx0, cy0, cx1, cy1 = AREAS[MAPS["colombo"]["area"]]
-    fx0, fy0, fx1, fy1 = AREAS[MAPS["island"]["area"]]
+@pytest.mark.parametrize("name", OVERLAY_NAMES)
+def test_overlay_is_inside_the_island_frame(name):
+    cx0, cy0, cx1, cy1 = map_bbox(MAPS[name])
+    fx0, fy0, fx1, fy1 = map_bbox(MAPS["island"])
     assert fx0 <= cx0 < cx1 <= fx1 and fy0 <= cy0 < cy1 <= fy1
 
 
@@ -96,3 +123,118 @@ def test_level_dims_halve_down_to_one_pixel():
     dims = level_dims(w, h, levels)
     assert dims[-1] == (w, h) and dims[0] == (1, 1)
     assert all(math.ceil(a[0] / 2) == b[0] for b, a in zip(dims, dims[1:]))
+
+
+def test_rle_round_trip():
+    grid = np.array([
+        [0, 0, 0, 2, 2],
+        [2, 1, 1, 0, 3],
+        [3, 3, 1, 0, 0],
+    ], dtype=np.int32)
+    encoded = rle_encode_grid(grid)
+    decoded = rle_decode_grid(encoded, 5, 3)
+    assert np.array_equal(grid, decoded)
+
+
+def test_encode_tile_webp_valid_and_lossless_for_flat():
+    img = Image.new("RGB", (64, 64), P["ocean"])
+    img.paste(P["forest"], (10, 10, 40, 40))
+    data = encode_tile_webp(img)
+    decoded = Image.open(io.BytesIO(data)).convert("RGB")
+    assert np.array_equal(np.asarray(decoded), np.asarray(img))
+
+
+def test_patch_registry_seamless_across_split_regions(tmp_path):
+    patch_w, patch_h = 80, 60
+    rng = np.random.default_rng(42)
+    rgb = rng.integers(0, 256, size=(patch_h, patch_w, 3), dtype=np.uint8)
+    alpha = np.full((patch_h, patch_w), 200, dtype=np.uint8)
+    patch_img = Image.fromarray(np.dstack([rgb, alpha]), "RGBA")
+    patch_path = tmp_path / "test_patch.webp"
+    patch_img.save(patch_path, format="WEBP", lossless=True)
+
+    lon, lat = 79.8585, 6.9271
+    sx, sy = COLOMBO.xy(*COLOMBO.en(lon, lat), 0.0)
+    dx, dy = -patch_w // 2, -patch_h // 2
+    manifest = [dict(
+        id="test",
+        kind="landmark",
+        maps=["colombo"],
+        lon=lon,
+        lat=lat,
+        px=COLOMBO.px,
+        w=patch_w,
+        h=patch_h,
+        dx=dx,
+        dy=dy,
+        priority=10,
+        file="test_patch.webp",
+    )]
+    (tmp_path / "patches.json").write_text(json.dumps(manifest))
+    reg = PatchRegistry(tmp_path)
+
+    split_x = round(sx)
+    rx0, ry0 = split_x - 60, round(sy) - 50
+    full = Image.new("RGB", (120, 100), P["land"])
+    reg.composite_region(full, COLOMBO, "colombo", rx0, ry0)
+
+    left = Image.new("RGB", (60, 100), P["land"])
+    right = Image.new("RGB", (60, 100), P["land"])
+    reg.composite_region(left, COLOMBO, "colombo", rx0, ry0)
+    reg.composite_region(right, COLOMBO, "colombo", rx0 + 60, ry0)
+
+    stitched = Image.new("RGB", (120, 100), P["land"])
+    stitched.paste(left, (0, 0))
+    stitched.paste(right, (60, 0))
+    assert np.array_equal(np.asarray(full), np.asarray(stitched))
+
+
+def _link_worker(args):
+    store, out_path = args
+    link_canonical(store, "blank", out_path, lambda: Image.new("RGB", (8, 8), P["bg"]))
+
+
+def test_link_canonical_is_race_free(tmp_path):
+    store = tmp_path / "_store"
+    store.mkdir()
+    with get_context("spawn").Pool(8) as pool:
+        for round_idx in range(10):
+            key_dir = tmp_path / str(round_idx)
+            key_dir.mkdir()
+            sub_store = store / str(round_idx)
+            sub_store.mkdir()
+            jobs = [(sub_store, key_dir / f"{i}.webp") for i in range(8)]
+            pool.map(_link_worker, jobs)
+            assert all(p.exists() for _, p in jobs)
+
+
+def test_link_canonical_rolls_over_on_emlink(tmp_path, monkeypatch):
+    store = tmp_path / "_store"
+    store.mkdir()
+    real_link = os.link
+
+    def capped_link(src, dst):
+        if os.stat(src).st_nlink >= 3 and "blank" in str(src):
+            raise OSError(errno.EMLINK, "Too many links")
+        return real_link(src, dst)
+
+    monkeypatch.setattr(os, "link", capped_link)
+    for i in range(6):
+        out = tmp_path / f"{i}.webp"
+        link_canonical(store, "blank", out, lambda: Image.new("RGB", (8, 8), P["bg"]))
+        assert out.exists()
+    assert (store / "blank.webp").exists()
+    assert (store / "blank-1.webp").exists()
+    assert (store / "blank-2.webp").exists()
+
+
+def test_feather_overlay_alpha_fades_at_edge():
+    x0, y0, x1, y1 = COLOMBO.clip.bounds
+    sx_edge, sy_edge = COLOMBO.xy(x0 + 50, (y0 + y1) / 2)
+    sx_mid, sy_mid = COLOMBO.xy((x0 + x1) / 2, (y0 + y1) / 2)
+    edge_img = Image.new("RGB", (8, 8), P["forest"])
+    mid_img = Image.new("RGB", (8, 8), P["forest"])
+    edge_a = np.asarray(feather_overlay_alpha(COLOMBO, edge_img, round(sx_edge), round(sy_edge)))[4, 4, 3]
+    mid_a = np.asarray(feather_overlay_alpha(COLOMBO, mid_img, round(sx_mid), round(sy_mid)))[4, 4, 3]
+    assert 0 < edge_a < 180
+    assert mid_a == 255
