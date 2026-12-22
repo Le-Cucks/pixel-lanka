@@ -12,7 +12,8 @@ import pytest
 from PIL import Image
 
 from ai_assets import PatchRegistry
-from render import P
+from pixelart import PAL_U8, bayer_alpha, pixelize_rgb
+from render import GroundLayers, Iso, P, building_style, draw_building, draw_ground
 from tiles import (
     FADE_LAND,
     FADE_SEA,
@@ -230,11 +231,71 @@ def test_link_canonical_rolls_over_on_emlink(tmp_path, monkeypatch):
 
 def test_feather_overlay_alpha_fades_at_edge():
     x0, y0, x1, y1 = COLOMBO.clip.bounds
-    sx_edge, sy_edge = COLOMBO.xy(x0 + 50, (y0 + y1) / 2)
+    sx_edge, sy_edge = COLOMBO.xy(x0 + 180, (y0 + y1) / 2)
     sx_mid, sy_mid = COLOMBO.xy((x0 + x1) / 2, (y0 + y1) / 2)
-    edge_img = Image.new("RGB", (8, 8), P["forest"])
-    mid_img = Image.new("RGB", (8, 8), P["forest"])
-    edge_a = np.asarray(feather_overlay_alpha(COLOMBO, edge_img, round(sx_edge), round(sy_edge)))[4, 4, 3]
-    mid_a = np.asarray(feather_overlay_alpha(COLOMBO, mid_img, round(sx_mid), round(sy_mid)))[4, 4, 3]
-    assert 0 < edge_a < 180
-    assert mid_a == 255
+    edge_img = Image.new("RGB", (16, 16), P["forest"])
+    mid_img = Image.new("RGB", (16, 16), P["forest"])
+    edge_a = np.asarray(feather_overlay_alpha(COLOMBO, edge_img, round(sx_edge), round(sy_edge)))[..., 3]
+    mid_a = np.asarray(feather_overlay_alpha(COLOMBO, mid_img, round(sx_mid), round(sy_mid)))[..., 3]
+    assert set(np.unique(edge_a)).issubset({0, 255})
+    assert 0.0 < (edge_a == 255).mean() < 1.0
+    assert (mid_a == 255).all()
+
+
+def test_pixelize_rgb_uses_palette_and_block_grid():
+    rng = np.random.default_rng(7)
+    src = Image.fromarray(rng.integers(0, 256, size=(32, 48, 3), dtype=np.uint8), "RGB")
+    out = np.asarray(pixelize_rgb(src, 48, 32, block=2, dither=14.0))
+    pal_set = {tuple(c) for c in PAL_U8.tolist()}
+    assert {tuple(c) for c in out.reshape(-1, 3).tolist()}.issubset(pal_set)
+    assert np.array_equal(out[0::2, 0::2], out[1::2, 0::2])
+    assert np.array_equal(out[0::2, 0::2], out[0::2, 1::2])
+    assert np.array_equal(out[0::2, 0::2], out[1::2, 1::2])
+
+
+def test_bayer_alpha_is_binary_and_block_aligned():
+    wt = np.linspace(0.0, 1.0, 32, dtype=np.float32)[None, :].repeat(16, axis=0)
+    wt[:, :2] = 0.0
+    wt[:, -2:] = 1.0
+    a = bayer_alpha(wt, block=2)
+    assert set(np.unique(a)).issubset({0, 255})
+    assert (a[:, :2] == 0).all()
+    assert (a[:, -2:] == 255).all()
+    assert (a[:, 8:24] == 255).mean() > 0.2
+    assert (a[:, 8:24] == 0).mean() > 0.2
+    assert np.array_equal(a[0::2, 0::2], a[1::2, 1::2])
+
+
+def test_inland_draw_ground_has_no_spurious_cyan_border():
+    bbox = (80.74, 7.94, 80.78, 7.97)
+    iso = Iso(bbox, 0.25, 0)
+    # Slightly inset land polygon to simulate clip-rounding ocean slivers along the diagonal edge.
+    land_poly = iso.clip.buffer(-1.2)
+    ground = GroundLayers(iso, lambda layer: [])
+    ground.layers["land"] = [land_poly]
+    ground.trees["land"] = __import__("shapely").STRtree([land_poly])
+    img = Image.new("RGB", (iso.w, iso.h), P["bg"])
+    out = np.asarray(draw_ground(img, iso, ground, tex_block=1))
+    for k in ("ocean", "shallow", "foam"):
+        assert not (out == P[k]).all(-1).any(), f"unexpected {k} pixel on inland clip border"
+
+
+def test_small_scale_building_has_no_black_outline():
+    from PIL import ImageDraw
+    from shapely.geometry import box
+
+    iso = Iso((79.82, 7.19, 79.85, 7.22), 0.25, 40)
+    poly = box(0, 0, 8, 8)
+    s = dict(wall=P["beach"], roof=P["foot"], win=P["outline"], glint=None, tiled=True)
+    # Use a real terracotta roof from building_style fallback check too
+    real_style = building_style({"id": "small-house-1"}, poly, 6.0)
+    s["roof"] = real_style["roof"]
+    img = Image.new("RGB", (64, 64), P["land"])
+    cx, cy = iso.xy(4, 4, 0)
+    iso.ox += cx - 32
+    iso.oy += cy - 32
+    d = ImageDraw.Draw(img)
+    draw_building(d, iso, poly, 6.0, s)
+    arr = np.asarray(img)
+    assert not (arr == P["outline"]).all(-1).any()
+    assert (arr == s["roof"]).all(-1).any()

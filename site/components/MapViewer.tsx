@@ -92,7 +92,7 @@ export default function MapViewer() {
           maxImageCacheCount: 400,
           minPixelRatio: 0.75,
           placeholderFillStyle: '#201e1c',
-          maxZoomPixelRatio: 6,
+          maxZoomPixelRatio: 16,
           minZoomImageRatio: 0.9,
           visibilityRatio: 0.4,
           animationTime: 0.9,
@@ -105,6 +105,8 @@ export default function MapViewer() {
           if (!v || !v.viewport || v.world.getItemCount() === 0) return;
           const vp = v.viewport;
           const baseIt = baseItem(v, base);
+          const vb = vp.getBounds(true);
+          let localPx = base.px;
           for (let i = 0; i < v.world.getItemCount(); i++) {
             const it = v.world.getItemAt(i);
             if (it === baseIt) {
@@ -115,7 +117,19 @@ export default function MapViewer() {
             const px = vp.deltaPixelsFromPoints(new OpenSeadragon.Point(bounds.width, 0), true);
             const opacity = Math.max(0, Math.min(1, (Math.abs(px.x) - OVERLAY_FADE_START_PX) / (OVERLAY_FADE_FULL_PX - OVERLAY_FADE_START_PX)));
             it.setOpacity(opacity);
+            const cs = it.getContentSize();
+            const layer = overlayEntries.find(([, layerCfg]) => layerCfg.width === cs.x && layerCfg.height === cs.y)?.[1];
+            if (
+              layer &&
+              bounds.x < vb.x + vb.width &&
+              bounds.x + bounds.width > vb.x &&
+              bounds.y < vb.y + vb.height &&
+              bounds.y + bounds.height > vb.y
+            ) {
+              localPx = Math.max(localPx, layer.px);
+            }
           }
+          (vp as unknown as { maxZoomLevel: number }).maxZoomLevel = baseIt.imageToViewportZoom(layerMaxRatio(base, localPx));
         };
 
         v.addOnceHandler('open', () => {
@@ -124,10 +138,18 @@ export default function MapViewer() {
           const at = parseAt(new URLSearchParams(location.search).get('at'));
           const start = Object.values(w.maps).find((m) => m.start)?.start;
           if (at && inBounds(base, at.lon, at.lat)) {
+            const destPx = pxAtPoint(w, base, at.lon, at.lat);
+            const maxVpZoom = img.imageToViewportZoom(layerMaxRatio(base, destPx));
+            const vpAny = vp as unknown as { maxZoomLevel: number };
+            vpAny.maxZoomLevel = Math.max(vpAny.maxZoomLevel ?? 0, maxVpZoom);
             const p = toImage(w.frame, base, at.lon, at.lat);
             vp.panTo(img.imageToViewportCoordinates(p.x, p.y), true);
             vp.zoomTo(at.zoom, undefined, true);
           } else if (start) {
+            const destPx = pxAtPoint(w, base, start.lon, start.lat);
+            const maxVpZoom = img.imageToViewportZoom(layerMaxRatio(base, destPx));
+            const vpAny = vp as unknown as { maxZoomLevel: number };
+            vpAny.maxZoomLevel = Math.max(vpAny.maxZoomLevel ?? 0, maxVpZoom);
             const p = toImage(w.frame, base, start.lon, start.lat);
             vp.panTo(img.imageToViewportCoordinates(p.x, p.y), true);
             vp.zoomTo(img.imageToViewportZoom(detailRatio(w, base, start.lon, start.lat) / 3), undefined, true);
@@ -135,6 +157,7 @@ export default function MapViewer() {
           syncOverlayVisibility();
         });
         v.world.addHandler('add-item', syncOverlayVisibility);
+        v.addHandler('pan', syncOverlayVisibility);
         v.addHandler('zoom', syncOverlayVisibility);
         v.addHandler('resize', syncOverlayVisibility);
         v.addHandler('animation-finish', () => {
@@ -161,6 +184,9 @@ export default function MapViewer() {
       const p = toImage(world.frame, base, lon, lat);
       const img = baseItem(v, base);
       const point = img.imageToViewportCoordinates(p.x, p.y);
+      const destPx = pxAtPoint(world, base, lon, lat);
+      const vpAny = vp as unknown as { maxZoomLevel: number };
+      vpAny.maxZoomLevel = Math.max(vpAny.maxZoomLevel ?? 0, img.imageToViewportZoom(layerMaxRatio(base, destPx)));
       vp.panTo(point);
       vp.zoomTo(img.imageToViewportZoom(detailRatio(world, base, lon, lat)));
       if (pin.current) v.removeOverlay(pin.current);
@@ -268,8 +294,15 @@ export default function MapViewer() {
   );
 }
 
+function pxAtPoint(w: World, base: MapLayer, lon: number, lat: number) {
+  return Math.max(...Object.values(w.maps).filter((m) => inBounds(m, lon, lat)).map((m) => m.px), base.px);
+}
+
+function layerMaxRatio(base: MapLayer, px: number) {
+  return px === base.px ? 2.5 : 2.0 * (px / base.px);
+}
+
 // Zoom (in base-image pixels per screen pixel) that shows the most detailed map at a point crisply.
 function detailRatio(w: World, base: MapLayer, lon: number, lat: number) {
-  const px = Math.max(...Object.values(w.maps).filter((m) => inBounds(m, lon, lat)).map((m) => m.px), base.px);
-  return (DETAIL_PIXELS * px) / base.px;
+  return (DETAIL_PIXELS * pxAtPoint(w, base, lon, lat)) / base.px;
 }

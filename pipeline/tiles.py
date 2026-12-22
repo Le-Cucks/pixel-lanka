@@ -37,6 +37,7 @@ from shapely.ops import unary_union
 from ai_assets import PatchRegistry, load_island_overview
 from elevation import ElevationGrid
 from fetch_overture import AREAS, DATA, LAYERS, ROOT, TILES
+from pixelart import bayer_alpha
 from render import (
     SHADOW,
     ZK,
@@ -330,19 +331,32 @@ def render_region(rx, ry, w, h):
     patches = W.get("patches")
     elevation = W.get("elevation")
     map_name = W.get("name", "")
+    half = iso.px >= 1.5
+    rw = math.ceil(w / 2) if half else w
+    rh = math.ceil(h / 2) if half else h
     v = copy.copy(iso)
-    v.ox, v.oy, v.w, v.h = iso.ox + rx, iso.oy + ry, w, h
+    if half:
+        v.px = iso.px / 2.0
+        v.ox = (iso.ox + rx) / 2.0
+        v.oy = (iso.oy + ry) / 2.0
+        v.w, v.h = rw, rh
+        phase = ((ry // 2) % 256, (rx // 2) % 256)
+        tex_block = 1
+    else:
+        v.ox, v.oy, v.w, v.h = iso.ox + rx, iso.oy + ry, w, h
+        phase = (ry % 256, rx % 256)
+        tex_block = 1
     region = Polygon([unproject(iso, rx + dx, ry + dy) for dx, dy in ((-8, -8), (w + 8, -8), (w + 8, h + 8), (-8, h + 8))])
     v.clip = region.intersection(iso.clip)
-    img = Image.new("RGB", (w, h), P["bg"])
     if v.clip.is_empty:
-        return img
+        return Image.new("RGB", (w, h), P["bg"])
 
+    img = Image.new("RGB", (rw, rh), P["bg"])
     ground_env = env_ll(iso, v.clip.bounds)
     # v.ox/v.oy already include (rx, ry), so pass region_origin=(0, 0) to elevation.shade(v, ...).
     img = draw_ground(
         img, v, GroundLayers(v, lambda layer: src.fetch(layer, ground_env)),
-        phase=(ry % 256, rx % 256), elevation=elevation, region_origin=(0, 0),
+        phase=phase, elevation=elevation, region_origin=(0, 0), tex_block=tex_block,
     )
 
     near = env_ll(iso, v.clip.bounds, FETCH_MARGIN)
@@ -358,29 +372,34 @@ def render_region(rx, ry, w, h):
             h_ = building_height(b, p)
             xs, ys = p.exterior.coords.xy
             sh = min(h_, 90)
-            u = unary_union([p, translate(p, SHADOW[0] * sh, SHADOW[1] * sh)])
-            shadow = u.convex_hull if len(p.exterior.coords) < 12 or u.geom_type != "Polygon" else u
-            if overlaps(screen_box(v, *shadow.exterior.coords.xy), w, h):
+            moved = translate(p, SHADOW[0] * sh, SHADOW[1] * sh)
+            if iso.px < 0.5:
+                shadow = moved
+            else:
+                u = unary_union([p, moved])
+                shadow = u.convex_hull if len(p.exterior.coords) < 12 or u.geom_type != "Polygon" else u
+            if overlaps(screen_box(v, *shadow.exterior.coords.xy), rw, rh):
                 shadows.append(shadow)
-            if overlaps(screen_box(v, xs, ys, h_), w, h):
+            if overlaps(screen_box(v, xs, ys, h_), rw, rh):
                 items.append(((c.x + c.y) * C, 0, p, h_, building_style(b, p, h_)))
     for f in src.fetch("land", near):
         if f["class"] == "tree" and f["g"].geom_type == "Point":
             g = iso.to_m(f["g"])
-            if iso.clip.contains(g) and overlaps(screen_box(v, [g.x], [g.y], 10, pad=12), w, h):
+            if iso.clip.contains(g) and overlaps(screen_box(v, [g.x], [g.y], 10, pad=12), rw, rh):
                 items.append(((g.x + g.y) * C, 1, g, f["id"], None))
 
     has_ai_lotus = patches is not None and patches.has_patch("lotus-tower", map_name)
     for f in featured:
         if f["kind"] == "lotus" and has_ai_lotus:
             continue
-        if overlaps(screen_box(v, [f["x"] - 45, f["x"] + 45], [f["y"] - 45, f["y"] + 45], LOTUS_TOP + 5), w, h):
+        if overlaps(screen_box(v, [f["x"] - 45, f["x"] + 45], [f["y"] - 45, f["y"] + 45], LOTUS_TOP + 5), rw, rh):
             items.append(((f["x"] + f["y"]) * C, 2, Point(f["x"], f["y"]), f["kind"], None))
 
     if shadows:
         mask = np.array(fill(Image.new("L", img.size, 0), v, shadows, 255)) > 0
         arr = np.array(img)
-        arr[mask] = (arr[mask] * np.array([0.66, 0.68, 0.76])).astype(np.uint8)
+        fac = np.array([0.78, 0.79, 0.84]) if iso.px < 0.75 else np.array([0.66, 0.68, 0.76])
+        arr[mask] = (arr[mask] * fac).astype(np.uint8)
         img = Image.fromarray(arr)
     d = ImageDraw.Draw(img)
     for _, kind, g, a, s in sorted(items, key=lambda t: -t[0]):
@@ -391,6 +410,8 @@ def render_region(rx, ry, w, h):
         else:
             draw_lotus(d, v, g.x, g.y)
 
+    if half:
+        img = img.resize((rw * 2, rh * 2), Image.Resampling.NEAREST).crop((0, 0, w, h))
     if patches is not None:
         patches.composite_region(img, iso, map_name, rx, ry)
     return img
@@ -419,7 +440,7 @@ def feather_overlay_alpha(iso, img, rx, ry):
     band = np.where(is_sea, sea_fade_m, fade_m)
     tt = np.clip(d / band, 0.0, 1.0)
     ease = 1.0 - (1.0 - tt) ** 2
-    alpha = np.round(255.0 * ease * drawn).astype(np.uint8)
+    alpha = np.where(drawn, bayer_alpha(ease, block=2, ox=rx, oy=ry), np.uint8(0))
     return Image.fromarray(np.dstack([a, alpha]), "RGBA")
 
 
@@ -582,7 +603,7 @@ def inject_overview_level(ov_img: Image.Image, lv: int, lw: int, lh: int, files:
 
 def blend_l14_with_overview(ov_img: Image.Image, lv: int, lw: int, lh: int, files: Path, canon_dir: Path, cur: dict):
     """Cross-blend land tiles at level 14 with 28% upscaled L13 AI overview for a seamless zoom transition."""
-    ov_up = ov_img.resize((lw, lh), Image.Resampling.LANCZOS)
+    ov_up = ov_img.resize((lw, lh), Image.Resampling.NEAREST)
     lv_dir = files / str(lv)
     blended_count = 0
     for (col, row), val in list(cur.items()):

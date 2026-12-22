@@ -15,6 +15,18 @@ from shapely.geometry.polygon import orient
 from shapely.ops import unary_union
 
 from fetch_overture import AREAS, DATA, ROOT
+from pixelart import (
+    CROP_TILE,
+    CROP_TILE_1,
+    FOREST_TILE,
+    FOREST_TILE_1,
+    GRASS_TILE,
+    GRASS_TILE_1,
+    LAND_TILE,
+    LAND_TILE_1,
+    SHRUB_TILE,
+    SHRUB_TILE_1,
+)
 
 C = math.sqrt(0.5)
 ZK = 0.82  # screen height per metre of elevation, relative to ground scale
@@ -42,23 +54,23 @@ def pick(seq, key, salt=""):
     return seq[int(rnd(key, salt) * len(seq)) % len(seq)]
 
 
-# Palette calibrated from the agy-generated master style guide (style_guide.png).
+# Palette aligned strictly to pipeline/pixelart.py HEX_PAL for cohesive retro pixel art.
 P = {k: hexc(v) for k, v in {
-    "bg": "#201e1c", "ocean": "#2c6a90", "wave": "#6fb1ce", "shallow": "#3c9ab5", "foam": "#cde8ef",
-    "land": "#819162", "grass": "#6ea14c", "park": "#5a9140", "beach": "#e8d29d",
-    "lake": "#2d7ca7", "pool": "#55c2d9", "road": "#4a4741", "major": "#3c3a35", "curb": "#958d7f",
-    "foot": "#cabba0", "ballast": "#867663", "rail": "#352f29", "trunk": "#593e2e",
-    "tree0": "#2c5b2b", "tree1": "#3e7d36", "tree2": "#69ac4c", "outline": "#2a2622",
-    "dash": "#e6dfc9", "forest": "#367236", "crop": "#9dbb62", "shrub": "#88a556",
-    "wetland": "#64967d", "mangrove": "#2b644e", "barren": "#c8b590",
-    "ridge_hi": "#d4e3c5", "ridge_lo": "#274a35",
+    "bg": "#201e1c", "ocean": "#2c6a90", "wave": "#7ec5d8", "shallow": "#4aa5be", "foam": "#d2edf2",
+    "land": "#7f945d", "grass": "#66a648", "park": "#4b8b3c", "beach": "#e6d29d",
+    "lake": "#3b83ab", "pool": "#4aa5be", "road": "#4a4741", "major": "#3a352f", "curb": "#8a8275",
+    "foot": "#cbb890", "ballast": "#7d6b55", "rail": "#2a2622", "trunk": "#5a4636",
+    "tree0": "#2b5c2b", "tree1": "#387236", "tree2": "#66a648", "outline": "#2a2622",
+    "dash": "#e5dcc8", "forest": "#387236", "crop": "#88bf58", "shrub": "#64804a",
+    "wetland": "#4d6b3b", "mangrove": "#2b5c2b", "barren": "#cbb890",
+    "ridge_hi": "#c8d6bd", "ridge_lo": "#1e4522",
 }.items()}
 
-WALLS = [hexc(h) for h in ("#ece3cf", "#f2ede1", "#e5c89e", "#d9b5aa", "#c8d6bd",
-                           "#e8d493", "#c2d2db", "#d8d0c2", "#e2b68a")]
-ROOFS_FLAT = [hexc(h) for h in ("#c2b198", "#b5a48d", "#cbbca4", "#a39582")]
-ROOFS_TILE = [hexc(h) for h in ("#b84f32", "#c8633b", "#a3412b", "#cf7749", "#bc5c38")]
-TALL_WALLS = [hexc(h) for h in ("#9eb4c2", "#cfd4d0", "#b6c2c7", "#88a4b5")]
+WALLS = [hexc(h) for h in ("#e5dcc8", "#f2ede1", "#dfd0b2", "#d8b5a8", "#c8d6bd",
+                           "#e8d493", "#c2d2db", "#d6c8af", "#e89c62")]
+ROOFS_FLAT = [hexc(h) for h in ("#bfa98e", "#a89278", "#d6c8af", "#9e8b70")]
+ROOFS_TILE = [hexc(h) for h in ("#b2492d", "#cb6038", "#8f3723", "#de7b47", "#b2492d")]
+TALL_WALLS = [hexc(h) for h in ("#9eb4c2", "#c2d2db", "#7094a8", "#4b6d82")]
 
 GROUND = {
     ("land", "land"): "land", ("land", "island"): "land", ("grass", "grass"): "grass",
@@ -175,7 +187,7 @@ def building_style(b, poly, h):
     key = b["id"]
     if h >= 35:
         wall = pick(TALL_WALLS, key)
-        return dict(wall=wall, roof=hexc("#c9c5bc"), win=hexc("#4b6d82"), glint=hexc("#dceaf2"))
+        return dict(wall=wall, roof=hexc("#d6c8af"), win=hexc("#4b6d82"), glint=hexc("#dceaf2"))
     wall = pick(WALLS, key)
     tiled = poly.area < 800 and h < 14 and rnd(key, "t") < 0.78
     roof = pick(ROOFS_TILE if tiled else ROOFS_FLAT, key, "r")
@@ -199,7 +211,8 @@ def draw_building(d, iso, poly, h, s):
 
     for _, x1, y1, x2, y2, nx, ny, L in walls:
         t = ((nx - ny) * C + 1) / 2
-        col = mix(mul(s["wall"], 0.66), s["wall"], t)
+        shade_min = 0.72 if iso.px < 0.75 else 0.66
+        col = mix(mul(s["wall"], shade_min), s["wall"], t)
         d.polygon([iso.xy(x1, y1), iso.xy(x2, y2), iso.xy(x2, y2, h), iso.xy(x1, y1, h)], fill=col)
         if h < 5 or L < 2.5 or s.get("nowin") or iso.px < 1:
             continue
@@ -217,6 +230,10 @@ def draw_building(d, iso, poly, h, s):
                            iso.xy(bx, by, z0 + 1.4), iso.xy(ax, ay, z0 + 1.4)], fill=c)
 
     roof = iso.ring(ring, h)
+    if iso.px < 0.75:
+        outl = mul(s["roof"], 0.70) if poly.area >= 350 else None
+        d.polygon(roof, fill=s["roof"], outline=outl)
+        return
     d.polygon(roof, fill=mul(s["roof"], 0.82))
     for p in polys(poly.buffer(-0.9, join_style=2)):
         d.polygon(iso.ring(p.exterior.coords, h), fill=s["roof"])
@@ -320,11 +337,13 @@ SPECKLE = np.tile(np.random.default_rng(11).random((64, 64)), (4, 4))
 
 def tiled(pattern, shape, phase):
     py, px = phase
-    reps = (math.ceil((shape[0] + py) / 256), math.ceil((shape[1] + px) / 256))
-    return np.tile(pattern, reps)[py: py + shape[0], px: px + shape[1]]
+    ph, pw = pattern.shape[:2]
+    ys = (np.arange(shape[0]) + py) % ph
+    xs = (np.arange(shape[1]) + px) % pw
+    return pattern[np.ix_(ys, xs)]
 
 
-def draw_ground(img, proj, ground, phase=(0, 0), elevation=None, region_origin=(0, 0)):
+def draw_ground(img, proj, ground, phase=(0, 0), elevation=None, region_origin=(0, 0), tex_block=2):
     """Ocean, coastal shallows, land cover, hillshading, water, roads and rail inside proj.clip.
 
     phase is the (row, col) offset of img inside the full image modulo 256, so textures line up across tiles."""
@@ -337,7 +356,7 @@ def draw_ground(img, proj, ground, phase=(0, 0), elevation=None, region_origin=(
         fill(img, proj, ground.get(key, clip), P[key])
 
     d = ImageDraw.Draw(img)
-    if proj.px >= 1.5:
+    if proj.px >= 0.9:
         # Subtle dashed lane centerlines on major roads in high-detail city overlays.
         for r in ground.get("major_line", clip):
             for line in getattr(r, "geoms", [r]):
@@ -369,57 +388,104 @@ def draw_ground(img, proj, ground, phase=(0, 0), elevation=None, region_origin=(
     fill(img, proj, ground.get("pool", clip), P["pool"])
 
     arr = np.array(img)
-    is_sea_pre = (ocean == P["ocean"]).all(-1) & (arr == P["ocean"]).all(-1)
+    clip_mask = (ocean == P["ocean"]).all(-1)
+    is_sea_pre = clip_mask & (arr == P["ocean"]).all(-1)
     is_land_pre = (~is_sea_pre) & (arr != P["bg"]).any(-1)
+
+    # Erode clip interior by 3px so 1-2px clip-rounding slivers on inland borders never draw cyan shallows/foam.
+    if is_sea_pre.any() and is_land_pre.any():
+        interior_mask = np.asarray(
+            Image.fromarray((clip_mask * 255).astype(np.uint8), "L").filter(ImageFilter.MinFilter(7))
+        ) > 127
+        interior_sea = is_sea_pre & interior_mask
+        if interior_sea.sum() < 256:
+            arr[is_sea_pre] = P["land"]
+            is_sea_pre[:] = False
+        else:
+            sea_reach = np.asarray(
+                Image.fromarray((interior_sea * 255).astype(np.uint8), "L").filter(ImageFilter.MaxFilter(9))
+            ) > 127
+            rim_sliver = is_sea_pre & (~sea_reach) & (~interior_mask)
+            if rim_sliver.any():
+                arr[rim_sliver] = P["land"]
+                is_sea_pre = is_sea_pre & (~rim_sliver)
+        is_land_pre = (~is_sea_pre) & (arr != P["bg"]).any(-1)
+
     # Fast raster coastal shallows & foam (~2ms; skipped completely on pure-ocean or inland regions).
     if proj.px <= 2.5 and is_sea_pre.any() and is_land_pre.any():
         lm_img = Image.fromarray((is_land_pre * 255).astype(np.uint8), "L")
-        sh_k = 11 if proj.px >= 1.0 else 7
-        fm_k = 5 if proj.px >= 1.0 else 3
+        sh_k = 7 if tex_block == 1 else (11 if proj.px >= 1.0 else 7)
+        fm_k = 3 if tex_block == 1 else (5 if proj.px >= 1.0 else 3)
         dil_sh = np.asarray(lm_img.filter(ImageFilter.MaxFilter(sh_k))) > 127
         dil_fm = np.asarray(lm_img.filter(ImageFilter.MaxFilter(fm_k))) > 127
         arr[is_sea_pre & dil_sh] = P["shallow"]
         arr[is_sea_pre & dil_fm] = P["foam"]
 
-    speck = tiled(SPECKLE, arr.shape[:2], phase)
+    # Record land mask before stamping textures so crop-tile water furrows still receive hillshading.
+    is_land_elev = ~(
+        is_sea_pre
+        | (arr == P["bg"]).all(-1)
+        | (arr == P["lake"]).all(-1)
+        | (arr == P["pool"]).all(-1)
+    )
+
+    if tex_block == 1:
+        tex_map = (
+            ("forest", FOREST_TILE_1),
+            ("mangrove", FOREST_TILE_1),
+            ("shrub", SHRUB_TILE_1),
+            ("crop", CROP_TILE_1),
+            ("land", LAND_TILE_1),
+            ("grass", GRASS_TILE_1),
+            ("park", GRASS_TILE_1),
+        )
+    else:
+        tex_map = (
+            ("forest", FOREST_TILE),
+            ("mangrove", FOREST_TILE),
+            ("shrub", SHRUB_TILE),
+            ("crop", CROP_TILE),
+            ("land", LAND_TILE),
+            ("grass", GRASS_TILE),
+            ("park", GRASS_TILE),
+        )
+
+    # Extract masks from the untextured base pass so overlapping texture colors never stomp earlier layers.
+    base_arr = arr.copy()
+    shape_hw = base_arr.shape[:2]
+    for key, tile_pat in tex_map:
+        m = (base_arr == P[key]).all(-1)
+        if m.any():
+            tex = tiled(tile_pat, shape_hw, phase)
+            arr[m] = tex[m]
+
+    speck = tiled(SPECKLE, shape_hw, phase)
     for key, dark, light, dk, lk in (
-        ("forest", 0.12, 0.06, 0.82, 1.12),
-        ("mangrove", 0.12, 0.04, 0.82, 1.12),
-        ("crop", 0.06, 0.06, 0.86, 1.10),
-        ("land", 0.10, 0.08, 0.94, 1.05),
-        ("grass", 0.12, 0.11, 0.89, 1.08),
-        ("park", 0.12, 0.11, 0.89, 1.08),
         ("beach", 0.10, 0.09, 0.95, 1.04),
         ("road", 0.09, 0.08, 0.93, 1.07),
         ("major", 0.09, 0.08, 0.93, 1.07),
     ):
-        m = (arr == P[key]).all(-1)
+        m = (base_arr == P[key]).all(-1)
         if m.any():
             arr[m & (speck < dark)] = mul(P[key], dk)
             arr[m & (speck > 1 - light)] = mul(P[key], lk)
 
-    lake_mask = (arr == P["lake"]).all(-1)
+    lake_mask = (base_arr == P["lake"]).all(-1)
     if lake_mask.any():
         l_waves = lake_mask & tiled(WAVES, lake_mask.shape, phase)
         arr[l_waves] = mix(P["lake"], P["wave"], 0.45)
 
-    if elevation is not None and land_geoms:
+    if elevation is not None and land_geoms and is_land_elev.any():
         elev, shade = elevation.shade(proj, region_origin[0], region_origin[1], img.size[0], img.size[1])
-        is_sea_or_bg = ((arr == P["ocean"]).all(-1) | (arr == P["shallow"]).all(-1)
-                        | (arr == P["foam"]).all(-1) | (arr == P["bg"]).all(-1)
-                        | (arr == P["lake"]).all(-1) | (arr == P["pool"]).all(-1))
-        is_land = ~is_sea_or_bg
-        if is_land.any():
-            f = arr.astype(np.float32)
-            # Subtle highland forest tint in the Central Highlands (> 400m and > 1000m).
-            high = is_land & (elev > 1000.0)
-            mid = is_land & (elev > 400.0) & ~high
-            f[mid] = f[mid] * 0.88 + np.array([58, 120, 62], dtype=np.float32) * 0.12
-            f[high] = f[high] * 0.78 + np.array([68, 128, 84], dtype=np.float32) * 0.22
-            f[is_land] *= shade[is_land, None]
-            arr = np.clip(np.round(f), 0, 255).astype(np.uint8)
+        f = arr.astype(np.float32)
+        high = is_land_elev & (elev > 1000.0)
+        mid = is_land_elev & (elev > 400.0) & ~high
+        f[mid] = f[mid] * 0.88 + np.array([56, 114, 54], dtype=np.float32) * 0.12
+        f[high] = f[high] * 0.78 + np.array([75, 139, 60], dtype=np.float32) * 0.22
+        f[is_land_elev] *= shade[is_land_elev, None]
+        arr = np.clip(np.round(f), 0, 255).astype(np.uint8)
 
-    sea = (ocean == P["ocean"]).all(-1) & (arr == P["ocean"]).all(-1)
+    sea = is_sea_pre & (arr == P["ocean"]).all(-1)
     waves = sea & tiled(WAVES, sea.shape, phase)
     for dx in range(3):
         arr[:, dx:][waves[:, : arr.shape[1] - dx]] = P["wave"]

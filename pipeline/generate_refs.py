@@ -23,6 +23,7 @@ from shapely import wkb
 from elevation import ElevationGrid
 from fetch_overture import AREAS, DATA, ROOT, TILES
 from landmarks import LANDMARKS, snap
+from pixelart import bayer_alpha, pixelize_rgb
 from render import Iso, P, hexc
 from tiles import FADE_LAND, FADE_SEA, FRAME, MAPS, MAX_H, Source, edge_distance, init_worker, level_dims, make_iso, render_region
 
@@ -496,10 +497,14 @@ def cmd_stitch_overview(args):
     halo_alpha = np.asarray(inner_mask.filter(ImageFilter.GaussianBlur(radius=4.5)), dtype=np.float32) / 255.0
     halo_alpha[~coastal_halo] = 0.0
     final = base * (1.0 - halo_alpha[..., None]) + blended * halo_alpha[..., None]
+    is_pure_bg = np.all(np.abs(final - np.array(P["bg"], dtype=np.float32)) < 1.5, axis=-1)
     out_img = Image.fromarray(np.clip(np.round(final), 0, 255).astype(np.uint8))
+    out_arr = np.asarray(pixelize_rgb(out_img, w, h, block=2, dither=12.0)).copy()
+    out_arr[is_pure_bg] = P["bg"]
+    out_img = Image.fromarray(out_arr, "RGB")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_img.save(out_path, format="WEBP", quality=86, method=6)
+    out_img.save(out_path, format="WEBP", lossless=True, quality=80, method=6)
     print(f"Stitched overview saved to {out_path} ({out_path.stat().st_size / 1e6:.2f} MB, {w}x{h})")
 
 
@@ -519,9 +524,9 @@ def _patch_alpha(w: int, h: int, frac: float = 0.14, patch_id: str = "", rgb: np
         spire_tip = tip_box & (lum > 175)
         keep_mask = magenta | shaft | spire_tip
         dilated = np.asarray(Image.fromarray((keep_mask * 255).astype(np.uint8), "L").filter(ImageFilter.MaxFilter(5)))
-        soft = np.asarray(Image.fromarray(dilated, "L").filter(ImageFilter.GaussianBlur(radius=1.5)), dtype=np.float32) / 255.0
-        wt = np.maximum(wt, soft)
-    return np.clip(np.round(wt * 255.0), 0, 255).astype(np.uint8)
+        keep_wt = (dilated > 127).astype(np.float32)
+        wt = np.maximum(wt, keep_wt)
+    return bayer_alpha(wt, block=2)
 
 
 def _harmonize_patch(rgb: np.ndarray, ref_path: Path | None) -> np.ndarray:
@@ -563,14 +568,15 @@ def cmd_build_patches(args):
         img = Image.open(src).convert("RGB").resize((w, h), Image.Resampling.LANCZOS)
         ref_dir = Path(args.refs_manifest).parent
         rgb = _harmonize_patch(np.asarray(img), ref_dir / ref["file"])
-        alpha = _patch_alpha(w, h, frac=0.14, patch_id=ref['id'], rgb=rgb)
+        alpha = _patch_alpha(w, h, frac=0.14, patch_id=ref["id"], rgb=rgb)
+        rgb = np.asarray(pixelize_rgb(Image.fromarray(rgb, "RGB"), w, h, block=2, dither=14.0))
         rgba = Image.fromarray(np.dstack([rgb, alpha]), "RGBA")
         subdir = "landmarks" if ref["kind"] == "landmark" else "zones"
         out_dir = assets_dir / subdir
         out_dir.mkdir(parents=True, exist_ok=True)
         out_file = f"{subdir}/{ref['id']}.webp"
         out_path = assets_dir / out_file
-        rgba.save(out_path, format="WEBP", quality=86, method=6)
+        rgba.save(out_path, format="WEBP", lossless=True, quality=80, method=6)
         registry[ref["id"]] = dict(
             id=ref["id"],
             kind=ref["kind"],

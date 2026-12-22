@@ -56,6 +56,8 @@ LANDMARKS = [
 SNAP_RADIUS = 2500  # metres
 THUMB = (600, 380)  # @2x retina thumbnails for 300x190 UI cards
 THUMB_Z = {"lotus-tower": 262}  # frame tall landmarks on their top instead of their base
+# Render tall/hero landmarks directly from the composited map to avoid WebP alpha-border clipping.
+RENDER_THUMBS = {"lotus-tower": 176.0, "sigiriya": 30.0}
 
 
 def snap(src, iso, lon, lat, pattern):
@@ -82,7 +84,7 @@ def detail_map(lon, lat):
 def thumbnail(lon, lat, path, z=0.0, lid=None):
     from ai_assets import ASSETS_DIR
     # Prefer the high-res AI landmark plate when available so landmark cards stay razor-sharp.
-    if lid:
+    if lid and lid not in RENDER_THUMBS:
         ai_lm = ASSETS_DIR / "landmarks" / f"{lid}.webp"
         if ai_lm.exists():
             from PIL import Image
@@ -95,16 +97,25 @@ def thumbnail(lon, lat, path, z=0.0, lid=None):
             inner = plate.crop((mx, my, pw - mx, ph - my))
             bg = Image.new("RGB", inner.size, P["bg"])
             bg.paste(inner.convert("RGB"))
-            bg.resize(THUMB, Image.Resampling.LANCZOS).save(path, format="WEBP", quality=86, method=6)
+            bg.resize(THUMB, Image.Resampling.NEAREST).save(path, format="WEBP", lossless=True, quality=80, method=4)
             return
+
+    from PIL import Image
 
     name = detail_map(lon, lat)
     if W.get("name") != name:
         iso = make_iso(MAPS[name])
         init_worker(name, Source(MAPS[name]["area"]).featured(iso))
     iso = W["iso"]
-    x, y = iso.xy(*iso.en(lon, lat), z)
     w, h = THUMB
+    if lid in RENDER_THUMBS:
+        x, y = iso.xy(*iso.en(lon, lat), RENDER_THUMBS[lid])
+        rw, rh = w * 2, h * 2
+        img = render_region(round(x - rw / 2), round(y - rh / 2), rw, rh)
+        img = img.resize(THUMB, Image.Resampling.NEAREST)
+        img.save(path, format="WEBP", lossless=True, quality=80, method=4)
+        return
+    x, y = iso.xy(*iso.en(lon, lat), z)
     # Render a tighter frame and upscale if inside island px=0.25 so thumbnail stays legible.
     if MAPS[name]["px"] < 0.5:
         rw, rh = w // 2, h // 2
