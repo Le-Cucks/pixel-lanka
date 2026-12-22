@@ -299,3 +299,26 @@ def test_small_scale_building_has_no_black_outline():
     arr = np.asarray(img)
     assert not (arr == P["outline"]).all(-1).any()
     assert (arr == s["roof"]).all(-1).any()
+
+
+def test_patch_registry_water_mask_and_downscale_alpha(tmp_path):
+    patch = Image.fromarray(np.full((80, 120, 4), [200, 80, 60, 128], dtype=np.uint8), "RGBA")
+    patch_path = tmp_path / "p.webp"
+    patch.save(patch_path, format="WEBP", lossless=True)
+    lon, lat = 80.5, 6.81
+    manifest = [dict(
+        id="p", kind="landmark", maps=["island"], lon=lon, lat=lat,
+        px=1.0, w=120, h=80, dx=-60, dy=-40, priority=10, file="p.webp",
+    )]
+    (tmp_path / "patches.json").write_text(json.dumps(manifest))
+    reg = PatchRegistry(tmp_path)
+    sx, sy = ISLAND.xy(*ISLAND.en(lon, lat), 0.0)
+    rx, ry = round(sx) - 40, round(sy) - 40
+    img = Image.new("RGB", (80, 80), P["land"])
+    wm = np.zeros((80, 80), dtype=bool)
+    wm[:, :40] = True
+    reg.composite_region(img, ISLAND, "island", rx, ry, water_mask=wm)
+    out = np.asarray(img)
+    assert (out[:, :40] == P["land"]).all()
+    changed = (out[:, 40:] != P["land"]).any(-1)
+    assert changed.any() and (~changed).any()

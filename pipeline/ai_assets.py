@@ -3,9 +3,11 @@
 import json
 from pathlib import Path
 
+import numpy as np
 from PIL import Image
 
 from fetch_overture import ROOT
+from pixelart import bayer_alpha, quantize_array
 
 ASSETS_DIR = ROOT / "pipeline" / "assets"
 OVERVIEW_PATH = ASSETS_DIR / "island_overview.webp"
@@ -47,7 +49,15 @@ class PatchRegistry:
             self._cache[rel_file] = Image.open(path).convert("RGBA")
         return self._cache[rel_file]
 
-    def composite_region(self, img: Image.Image, iso, map_name: str, rx: int, ry: int) -> int:
+    def composite_region(
+        self,
+        img: Image.Image,
+        iso,
+        map_name: str,
+        rx: int,
+        ry: int,
+        water_mask: np.ndarray | None = None,
+    ) -> int:
         """Alpha-composite every matching patch overlapping screen rect (rx, ry, w, h)."""
         if not self.patches:
             return 0
@@ -61,7 +71,6 @@ class PatchRegistry:
                 continue
             scale = iso.px / float(p["px"])
             anchor_x, anchor_y = iso.xy(*iso.en(p["lon"], p["lat"]), 0.0)
-            # iso.xy already subtracts iso.ox/iso.oy (world coords of full map).
             px0 = anchor_x + p["dx"] * scale
             py0 = anchor_y + p["dy"] * scale
             pw = max(1, round(p["w"] * scale))
@@ -69,7 +78,6 @@ class PatchRegistry:
             px0_i = round(px0)
             py0_i = round(py0)
 
-            # Intersection with region (rx, ry, rx + rw, ry + rh).
             ix0 = max(px0_i, rx)
             iy0 = max(py0_i, ry)
             ix1 = min(px0_i + pw, rx + rw)
@@ -81,12 +89,25 @@ class PatchRegistry:
             if patch_img is None:
                 continue
             if patch_img.size != (pw, ph):
-                resample = Image.Resampling.NEAREST if scale >= 1.5 and scale == round(scale) else Image.Resampling.LANCZOS
-                scaled = patch_img.resize((pw, ph), resample)
+                if scale < 1.0:
+                    rgb_r = patch_img.convert("RGB").resize((pw, ph), Image.Resampling.LANCZOS)
+                    q_rgb = quantize_array(np.asarray(rgb_r), dither=10.0)
+                    a_r = np.asarray(patch_img.getchannel("A").resize((pw, ph), Image.Resampling.BILINEAR), dtype=np.float32)
+                    q_a = bayer_alpha(a_r / 255.0, block=1, ox=px0_i, oy=py0_i)
+                    scaled = Image.fromarray(np.dstack([q_rgb, q_a]), "RGBA")
+                else:
+                    resample = Image.Resampling.NEAREST if scale >= 1.5 and scale == round(scale) else Image.Resampling.LANCZOS
+                    scaled = patch_img.resize((pw, ph), resample)
             else:
                 scaled = patch_img
 
             crop = scaled.crop((ix0 - px0_i, iy0 - py0_i, ix1 - px0_i, iy1 - py0_i))
+            if water_mask is not None:
+                wm_sub = water_mask[iy0 - ry : iy1 - ry, ix0 - rx : ix1 - rx]
+                if wm_sub.any():
+                    ca = np.array(crop)
+                    ca[wm_sub, 3] = 0
+                    crop = Image.fromarray(ca, "RGBA")
             if base_rgba is None:
                 base_rgba = img.convert("RGBA")
             base_rgba.alpha_composite(crop, dest=(ix0 - rx, iy0 - ry))

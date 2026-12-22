@@ -1,187 +1,19 @@
 [
  {
-  "id": "colombo-fort",
-  "kind": "zone",
+  "id": "sri-pada",
+  "kind": "landmark",
   "maps": [
-   "colombo",
    "island"
   ],
-  "lon": 79.8442,
-  "lat": 6.9336,
-  "px": 2.0,
-  "w": 1152,
-  "h": 768,
-  "dx": -576,
-  "dy": -384,
+  "lon": 80.499387,
+  "lat": 6.809635,
+  "px": 0.25,
+  "w": 480,
+  "h": 320,
+  "dx": -240,
+  "dy": -160,
   "priority": 10,
-  "file": "zones/colombo-fort.webp"
- },
- {
-  "id": "galle-fort-north",
-  "kind": "zone",
-  "maps": [
-   "galle",
-   "island"
-  ],
-  "lon": 80.2155,
-  "lat": 6.032,
-  "px": 2.0,
-  "w": 1152,
-  "h": 768,
-  "dx": -576,
-  "dy": -384,
-  "priority": 10,
-  "file": "zones/galle-fort-north.webp"
- },
- {
-  "id": "kandy-center",
-  "kind": "zone",
-  "maps": [
-   "kandy",
-   "island"
-  ],
-  "lon": 80.6358,
-  "lat": 7.2918,
-  "px": 2.0,
-  "w": 1152,
-  "h": 768,
-  "dx": -576,
-  "dy": -384,
-  "priority": 10,
-  "file": "zones/kandy-center.webp"
- },
- {
-  "id": "dambulla",
-  "kind": "landmark",
-  "maps": [
-   "island"
-  ],
-  "lon": 80.649167,
-  "lat": 7.856667,
-  "px": 1.0,
-  "w": 960,
-  "h": 640,
-  "dx": -480,
-  "dy": -380,
-  "priority": 20,
-  "file": "landmarks/dambulla.webp"
- },
- {
-  "id": "galle-face",
-  "kind": "landmark",
-  "maps": [
-   "colombo",
-   "island"
-  ],
-  "lon": 79.845003,
-  "lat": 6.923782,
-  "px": 2.0,
-  "w": 960,
-  "h": 640,
-  "dx": -480,
-  "dy": -390,
-  "priority": 20,
-  "file": "landmarks/galle-face.webp"
- },
- {
-  "id": "galle-fort",
-  "kind": "landmark",
-  "maps": [
-   "galle",
-   "island"
-  ],
-  "lon": 80.216804,
-  "lat": 6.026424,
-  "px": 2.0,
-  "w": 960,
-  "h": 640,
-  "dx": -480,
-  "dy": -390,
-  "priority": 20,
-  "file": "landmarks/galle-fort.webp"
- },
- {
-  "id": "gangaramaya",
-  "kind": "landmark",
-  "maps": [
-   "colombo",
-   "island"
-  ],
-  "lon": 79.856642,
-  "lat": 6.916717,
-  "px": 2.0,
-  "w": 960,
-  "h": 640,
-  "dx": -480,
-  "dy": -390,
-  "priority": 20,
-  "file": "landmarks/gangaramaya.webp"
- },
- {
-  "id": "gregory-lake",
-  "kind": "landmark",
-  "maps": [
-   "island"
-  ],
-  "lon": 80.773611,
-  "lat": 6.958351,
-  "px": 1.0,
-  "w": 960,
-  "h": 640,
-  "dx": -480,
-  "dy": -380,
-  "priority": 20,
-  "file": "landmarks/gregory-lake.webp"
- },
- {
-  "id": "independence-hall",
-  "kind": "landmark",
-  "maps": [
-   "colombo",
-   "island"
-  ],
-  "lon": 79.867562,
-  "lat": 6.904121,
-  "px": 2.0,
-  "w": 960,
-  "h": 640,
-  "dx": -480,
-  "dy": -390,
-  "priority": 20,
-  "file": "landmarks/independence-hall.webp"
- },
- {
-  "id": "jaffna-fort",
-  "kind": "landmark",
-  "maps": [
-   "jaffna",
-   "island"
-  ],
-  "lon": 80.00843,
-  "lat": 9.66204,
-  "px": 1.5,
-  "w": 960,
-  "h": 640,
-  "dx": -480,
-  "dy": -390,
-  "priority": 20,
-  "file": "landmarks/jaffna-fort.webp"
- },
- {
-  "id": "kelaniya",
-  "kind": "landmark",
-  "maps": [
-   "island"
-  ],
-  "lon": 79.918539,
-  "lat": 6.951969,
-  "px": 1.0,
-  "w": 960,
-  "h": 640,
-  "dx": -480,
-  "dy": -380,
-  "priority": 20,
-  "file": "landmarks/kelaniya.webp"
+  "file": "landmarks/sri-pada.webp"
  },
  {
   "id": "koneswaram",
@@ -191,63 +23,13 @@
   ],
   "lon": 81.24532,
   "lat": 8.582569,
-  "px": 1.0,
-  "w": 960,
-  "h": 640,
-  "dx": -480,
-  "dy": -380,
-  "priority": 20,
+  "px": 0.25,
+  "w": 480,
+  "h": 320,
+  "dx": -240,
+  "dy": -160,
+  "priority": 10,
   "file": "landmarks/koneswaram.webp"
- },
- {
-  "id": "lotus-tower",
-  "kind": "landmark",
-  "maps": [
-   "colombo",
-   "island"
-  ],
-  "lon": 79.858315,
-  "lat": 6.927027,
-  "px": 2.0,
-  "w": 960,
-  "h": 640,
-  "dx": -480,
-  "dy": -500,
-  "priority": 20,
-  "file": "landmarks/lotus-tower.webp"
- },
- {
-  "id": "mihintale",
-  "kind": "landmark",
-  "maps": [
-   "island"
-  ],
-  "lon": 80.513244,
-  "lat": 8.355514,
-  "px": 1.0,
-  "w": 960,
-  "h": 640,
-  "dx": -480,
-  "dy": -380,
-  "priority": 20,
-  "file": "landmarks/mihintale.webp"
- },
- {
-  "id": "nallur",
-  "kind": "landmark",
-  "maps": [
-   "jaffna",
-   "island"
-  ],
-  "lon": 80.029397,
-  "lat": 9.674553,
-  "px": 1.5,
-  "w": 960,
-  "h": 640,
-  "dx": -480,
-  "dy": -390,
-  "priority": 20,
-  "file": "landmarks/nallur.webp"
  },
  {
   "id": "nine-arch-bridge",
@@ -257,12 +39,12 @@
   ],
   "lon": 81.061076,
   "lat": 6.876749,
-  "px": 1.0,
-  "w": 960,
-  "h": 640,
-  "dx": -480,
-  "dy": -380,
-  "priority": 20,
+  "px": 0.25,
+  "w": 480,
+  "h": 320,
+  "dx": -240,
+  "dy": -160,
+  "priority": 10,
   "file": "landmarks/nine-arch-bridge.webp"
  },
  {
@@ -273,30 +55,45 @@
   ],
   "lon": 81.005007,
   "lat": 7.966066,
-  "px": 1.0,
-  "w": 960,
-  "h": 640,
-  "dx": -480,
-  "dy": -380,
-  "priority": 20,
+  "px": 0.25,
+  "w": 480,
+  "h": 320,
+  "dx": -240,
+  "dy": -160,
+  "priority": 10,
   "file": "landmarks/polonnaruwa.webp"
  },
  {
-  "id": "red-mosque",
+  "id": "mihintale",
   "kind": "landmark",
   "maps": [
-   "colombo",
    "island"
   ],
-  "lon": 79.851886,
-  "lat": 6.938435,
-  "px": 2.0,
-  "w": 960,
-  "h": 640,
-  "dx": -480,
-  "dy": -390,
-  "priority": 20,
-  "file": "landmarks/red-mosque.webp"
+  "lon": 80.509623,
+  "lat": 8.35264,
+  "px": 0.25,
+  "w": 480,
+  "h": 320,
+  "dx": -240,
+  "dy": -160,
+  "priority": 10,
+  "file": "landmarks/mihintale.webp"
+ },
+ {
+  "id": "dambulla",
+  "kind": "landmark",
+  "maps": [
+   "island"
+  ],
+  "lon": 80.649167,
+  "lat": 7.856667,
+  "px": 1.0,
+  "w": 640,
+  "h": 426,
+  "dx": -320,
+  "dy": -253,
+  "priority": 10,
+  "file": "landmarks/dambulla.webp"
  },
  {
   "id": "ruwanwelisaya",
@@ -307,61 +104,27 @@
   "lon": 80.396397,
   "lat": 8.349974,
   "px": 1.0,
-  "w": 960,
-  "h": 640,
-  "dx": -480,
-  "dy": -380,
-  "priority": 20,
+  "w": 640,
+  "h": 426,
+  "dx": -320,
+  "dy": -253,
+  "priority": 10,
   "file": "landmarks/ruwanwelisaya.webp"
  },
  {
-  "id": "sigiriya",
-  "kind": "landmark",
-  "maps": [
-   "sigiriya",
-   "island"
-  ],
-  "lon": 80.75861,
-  "lat": 7.957067,
-  "px": 2.0,
-  "w": 960,
-  "h": 640,
-  "dx": -480,
-  "dy": -390,
-  "priority": 20,
-  "file": "landmarks/sigiriya.webp"
- },
- {
-  "id": "sri-pada",
+  "id": "gregory-lake",
   "kind": "landmark",
   "maps": [
    "island"
   ],
-  "lon": 80.499387,
-  "lat": 6.809635,
+  "lon": 80.77769,
+  "lat": 6.956661,
   "px": 1.0,
-  "w": 960,
-  "h": 640,
-  "dx": -480,
-  "dy": -380,
-  "priority": 20,
-  "file": "landmarks/sri-pada.webp"
- },
- {
-  "id": "temple-of-the-tooth",
-  "kind": "landmark",
-  "maps": [
-   "kandy",
-   "island"
-  ],
-  "lon": 80.641596,
-  "lat": 7.293731,
-  "px": 2.0,
-  "w": 960,
-  "h": 640,
-  "dx": -480,
-  "dy": -390,
-  "priority": 20,
-  "file": "landmarks/temple-of-the-tooth.webp"
+  "w": 640,
+  "h": 426,
+  "dx": -320,
+  "dy": -253,
+  "priority": 10,
+  "file": "landmarks/gregory-lake.webp"
  }
 ]

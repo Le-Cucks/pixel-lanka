@@ -19,7 +19,7 @@ All of Sri Lanka as one explorable isometric pixel-art map, built from open map 
 - 5 high-detail feathered overlays: **Colombo** (`2.0 px/m`), **Kandy** (`2.0 px/m`), **Galle Fort** (`2.0 px/m`), **Sigiriya** (`2.0 px/m`), and **Jaffna** (`1.5 px/m`)
 - All 19 landmark cards (English, Sinhala and Tamil) and 3 extra heritage zone plates rendered as geo-aligned AI pixel-art patches with `@2x` thumbnails
 - Search across ~95,000 places via prefix-sharded JSON (`~13.5 KB` Brotli initial load instead of `5.67 MB`), or type `lat, long`
-- Optimized sparse `512px` Deep Zoom pyramid: empty-tile skipping, content-addressed canonical ocean dedup, adaptive WebP encoding, RLE `manifest.json`, and `?v=` immutable cache-busting (~`1.02 GB` apparent / `1.1 GB` disk, `16,696` `.webp` files across all 6 maps and landmark cards, down from `3.59 GB` / `647,533` files)
+- Optimized sparse `512px` Deep Zoom pyramid: empty-tile skipping, content-addressed canonical ocean dedup, adaptive WebP encoding, RLE `manifest.json`, and `?v=` immutable cache-busting (~`1,014 MB` apparent / `1.1 GB` disk, `16,696` `.webp` files across all 6 maps and landmark cards, down from `3.59 GB` / `647,533` files)
 - Shareable views via `?at=lat,lon,zoom`
 
 ## Quick start
@@ -39,14 +39,14 @@ make check   # lint, typecheck and tests
 
 | Path | What |
 |---|---|
-| `pipeline/` | Python: download data (`fetch_overture.py`), elevation (`elevation.py`), AI patch compositing (`ai_assets.py`), shared 60-color pixel-art palette & textures (`pixelart.py`), draw (`render.py`), sparse tiling (`tiles.py`), landmarks (`landmarks.py`), ref/stitch helper (`generate_refs.py`) |
-| `pipeline/assets/` | Tracked compact AI overview (`island_overview.webp`), style guide, and 22 feathered RGBA WebP landmark/zone plates (~`3.0 MB` lossless WebP) |
+| `pipeline/` | Python: download data (`fetch_overture.py`), elevation (`elevation.py`), AI patch compositing (`ai_assets.py`), shared 60-color pixel-art palette & textures (`pixelart.py`), draw (`render.py`), sparse tiling (`tiles.py`), landmarks (`landmarks.py`), ref/stitch helpers (`generate_refs.py`, `muse_overlays.py`) |
+| `pipeline/assets/` | Tracked compact AI overview (`island_overview.webp`), style guide, and 22 feathered RGBA WebP landmark/zone plates (~`5.0 MB` lossless WebP) |
 | `site/` | Next.js + OpenSeadragon viewer with sparse RLE `TileSource` and prefix-sharded search |
 | `tests/` | Projection, overlay alignment, edge fade, RLE manifest, encoding, and patch compositing tests |
 
 ## Deployment
 
-Pushes to `main` run CI and deploy the static site to GitHub Pages. The tiles (~`1.02 GB` across all 6 maps) are hosted separately; set the repo variable `TILES_BASE_URL` to their URL.
+Pushes to `main` run CI and deploy the static site to GitHub Pages. The tiles (~`1,014 MB` across all 6 maps) are hosted separately; set the repo variable `TILES_BASE_URL` to their URL.
 
 ## License
 

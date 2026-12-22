@@ -358,6 +358,13 @@ def render_region(rx, ry, w, h):
         img, v, GroundLayers(v, lambda layer: src.fetch(layer, ground_env)),
         phase=phase, elevation=elevation, region_origin=(0, 0), tex_block=tex_block,
     )
+    water_mask = None
+    if patches is not None:
+        ga = np.asarray(img)
+        wm = np.zeros(ga.shape[:2], dtype=bool)
+        for wc in (P["ocean"], P["wave"], P["shallow"], P["foam"], P["lake"], P["pool"]):
+            wm |= (ga == wc).all(-1)
+        water_mask = wm
 
     near = env_ll(iso, v.clip.bounds, FETCH_MARGIN)
     items, shadows = [], []
@@ -412,8 +419,13 @@ def render_region(rx, ry, w, h):
 
     if half:
         img = img.resize((rw * 2, rh * 2), Image.Resampling.NEAREST).crop((0, 0, w, h))
+        if water_mask is not None:
+            wm_img = Image.fromarray((water_mask * 255).astype(np.uint8), "L").resize(
+                (rw * 2, rh * 2), Image.Resampling.NEAREST
+            ).crop((0, 0, w, h))
+            water_mask = np.asarray(wm_img) > 127
     if patches is not None:
-        patches.composite_region(img, iso, map_name, rx, ry)
+        patches.composite_region(img, iso, map_name, rx, ry, water_mask=water_mask)
     return img
 
 
@@ -753,6 +765,7 @@ def main():
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     ap.add_argument("--skip-overview", action="store_true", help="do not inject AI island_overview.webp at level 13")
     ap.add_argument("--overview-only", action="store_true", help="build island levels 0..13 only from island_overview.webp")
+    ap.add_argument("--only-patches", action="store_true", help="reuse existing L17 tiles, re-render patch regions, and rebuild pyramid")
     args = ap.parse_args()
     cfg = MAPS[args.map]
     t0 = time.time()
@@ -779,7 +792,59 @@ def main():
         if ov_img is not None:
             print(f"  loaded AI island overview: {ov_img.size}", flush=True)
 
-    if args.overview_only:
+    if args.only_patches:
+        assert not cfg["overlay"] and (final_out / "manifest.json").exists(), "--only-patches requires existing island build"
+        old_mf = json.loads((final_out / "manifest.json").read_text())
+        top_lv = levels - 1
+        top = files / str(top_lv)
+        top.mkdir(parents=True)
+        old_top = final_out / f"{args.map}_files" / str(top_lv)
+        for src_tile in old_top.glob("*.webp"):
+            os.link(src_tile, top / src_tile.name)
+        old_canon = final_out / "_c"
+        if old_canon.exists():
+            for cf in old_canon.glob("*.webp"):
+                os.link(cf, canon_dir / cf.name)
+        cols_t, rows_t = math.ceil(W_ / TILE), math.ceil(H_ / TILE)
+        old_grid = rle_decode_grid(old_mf["levels"][str(top_lv)], cols_t, rows_t)
+        old_canons = old_mf["canonical"]
+        top_entries = {}
+        for r in range(rows_t):
+            for c in range(cols_t):
+                code = int(old_grid[r, c])
+                if code == 1:
+                    top_entries[(c, r)] = NORMAL_CODE
+                elif code >= 2:
+                    top_entries[(c, r)] = old_canons[code - 2]
+        reg = PatchRegistry()
+        R = cfg.get("region", REGION)
+        p_boxes = []
+        for p in reg.patches:
+            if args.map not in p.get("maps", [p.get("map")]):
+                continue
+            scale = iso.px / float(p["px"])
+            ax, ay = iso.xy(*iso.en(p["lon"], p["lat"]), 0.0)
+            px0, py0 = ax + p["dx"] * scale, ay + p["dy"] * scale
+            pw, ph = p["w"] * scale, p["h"] * scale
+            p_boxes.append((px0 - 16, py0 - 16, px0 + pw + 16, py0 + ph + 16))
+        jobs = []
+        for ry in range(0, H_, R):
+            for rx in range(0, W_, R):
+                rw, rh = min(R, W_ - rx), min(R, H_ - ry)
+                if any(bx0 < rx + rw and bx1 > rx and by0 < ry + rh and by1 > ry for bx0, by0, bx1, by1 in p_boxes):
+                    jobs.append((rx, ry, rw, rh, str(top), str(canon_dir)))
+        print(f"{args.map} --only-patches: re-rendering {len(jobs)} patch regions ({len(p_boxes)} patches)", flush=True)
+        with get_context("spawn").Pool(min(args.workers, max(1, len(jobs))), initializer=init_worker, initargs=(args.map, featured),
+                                         maxtasksperchild=40) as pool:
+            for i, res_list in enumerate(pool.imap_unordered(region_task, jobs), 1):
+                for c, r, val in res_list:
+                    top_entries[(c, r)] = val
+                print(f"  patch regions {i}/{len(jobs)} ({time.time() - t0:.0f}s)", flush=True)
+            levels, dims, level_entries = build_pyramid(
+                pool, files, canon_dir, W_, H_, False, top_entries,
+                overview_img=ov_img, overview_level=13,
+            )
+    elif args.overview_only:
         assert args.map == "island" and ov_img is not None, "--overview-only requires island + island_overview.webp"
         ov_lv = 13
         lw, lh = dims[ov_lv]
