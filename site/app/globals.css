@@ -13,6 +13,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); c
 a { color: inherit; }
 
 .map { position: fixed; inset: 0; background: var(--bg); }
+.map canvas { image-rendering: pixelated; image-rendering: crisp-edges; }
 .loading { position: fixed; inset: 0; display: grid; place-items: center; font-size: 18px; color: var(--muted); }
 
 .chip { background: var(--chip); border: 2px solid var(--line); color: var(--text); }

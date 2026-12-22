@@ -1,0 +1,130 @@
+[
+ {
+  "id": "sri-pada",
+  "kind": "landmark",
+  "maps": [
+   "island"
+  ],
+  "lon": 80.499387,
+  "lat": 6.809635,
+  "px": 0.25,
+  "w": 480,
+  "h": 320,
+  "dx": -240,
+  "dy": -160,
+  "priority": 10,
+  "file": "landmarks/sri-pada.webp"
+ },
+ {
+  "id": "koneswaram",
+  "kind": "landmark",
+  "maps": [
+   "island"
+  ],
+  "lon": 81.24532,
+  "lat": 8.582569,
+  "px": 0.25,
+  "w": 480,
+  "h": 320,
+  "dx": -240,
+  "dy": -160,
+  "priority": 10,
+  "file": "landmarks/koneswaram.webp"
+ },
+ {
+  "id": "nine-arch-bridge",
+  "kind": "landmark",
+  "maps": [
+   "island"
+  ],
+  "lon": 81.061076,
+  "lat": 6.876749,
+  "px": 0.25,
+  "w": 480,
+  "h": 320,
+  "dx": -240,
+  "dy": -160,
+  "priority": 10,
+  "file": "landmarks/nine-arch-bridge.webp"
+ },
+ {
+  "id": "polonnaruwa",
+  "kind": "landmark",
+  "maps": [
+   "island"
+  ],
+  "lon": 81.005007,
+  "lat": 7.966066,
+  "px": 0.25,
+  "w": 480,
+  "h": 320,
+  "dx": -240,
+  "dy": -160,
+  "priority": 10,
+  "file": "landmarks/polonnaruwa.webp"
+ },
+ {
+  "id": "mihintale",
+  "kind": "landmark",
+  "maps": [
+   "island"
+  ],
+  "lon": 80.509623,
+  "lat": 8.35264,
+  "px": 0.25,
+  "w": 480,
+  "h": 320,
+  "dx": -240,
+  "dy": -160,
+  "priority": 10,
+  "file": "landmarks/mihintale.webp"
+ },
+ {
+  "id": "dambulla",
+  "kind": "landmark",
+  "maps": [
+   "island"
+  ],
+  "lon": 80.649167,
+  "lat": 7.856667,
+  "px": 1.0,
+  "w": 640,
+  "h": 426,
+  "dx": -320,
+  "dy": -253,
+  "priority": 10,
+  "file": "landmarks/dambulla.webp"
+ },
+ {
+  "id": "ruwanwelisaya",
+  "kind": "landmark",
+  "maps": [
+   "island"
+  ],
+  "lon": 80.396397,
+  "lat": 8.349974,
+  "px": 1.0,
+  "w": 640,
+  "h": 426,
+  "dx": -320,
+  "dy": -253,
+  "priority": 10,
+  "file": "landmarks/ruwanwelisaya.webp"
+ },
+ {
+  "id": "gregory-lake",
+  "kind": "landmark",
+  "maps": [
+   "island"
+  ],
+  "lon": 80.77769,
+  "lat": 6.956661,
+  "px": 1.0,
+  "w": 640,
+  "h": 426,
+  "dx": -320,
+  "dy": -253,
+  "priority": 10,
+  "file": "landmarks/gregory-lake.webp"
+ }
+]
